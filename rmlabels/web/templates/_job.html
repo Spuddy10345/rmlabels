@@ -2,7 +2,7 @@
      {% if c.poll %}hx-get="/jobs/{{ c.id }}/status?n={{ c.next }}" hx-trigger="load delay:2s" hx-swap="outerHTML" hx-indicator="#quiet"{% endif %}>
   <div class="row head">
     <b class="grow">{{ c.headline }}</b>
-    <small class="muted">{{ c.labels }} label{{ 's' if c.labels != 1 }} · {{ c.when }}</small>
+    <small class="muted">{{ c.labels }} {{ c.unit or 'label' }}{{ 's' if c.labels != 1 }} · {{ c.when }}</small>
   </div>
   {% if c.problem %}<p class="problem">{{ c.problem }}.</p>{% endif %}
   {% if c.detail %}<p class="muted">{{ c.detail }}</p>{% endif %}

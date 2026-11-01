@@ -718,7 +718,7 @@ def test_only_typed_text_asks_the_page_to_clear_the_box(client):
 def test_page_structure_for_screen_readers_and_keyboards(client):
     r = client.get("/").text
     assert '<h1 class="sr-only">Print labels</h1>' in r and 'class="skip" href="#main"' in r and 'id="main"' in r
-    assert 'aria-current="page">Queue' in r and 'aria-current="page">History' not in r
+    assert 'aria-current="page">Labels' in r and 'aria-current="page">History' not in r
     h = client.get("/history").text
     assert 'aria-current="page">History' in h and '<h1 class="sr-only">Print history</h1>' in h
 

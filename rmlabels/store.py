@@ -57,6 +57,20 @@ MIGRATIONS: list[tuple[str, ...]] = [
     ("ALTER TABLE jobs ADD COLUMN state TEXT",),        # last known: sent | queued | printing | stopped | done | failed | cancelled | undone | unknown
     ("ALTER TABLE jobs ADD COLUMN used_before INTEGER",),  # which labels on the sheet were already used before this print (bit n = label n+1)
     ("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",),  # small things worth remembering across devices
+    # Plans: a saved Cards or Freeform job (its layout settings and artwork), reopenable to print the back later.
+    ("CREATE TABLE plans (id INTEGER PRIMARY KEY, name TEXT NOT NULL, mode TEXT NOT NULL, params TEXT NOT NULL, "
+     "progress TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0)",),
+    # One piece of artwork. Files are the content-named copies in FILES, shared with the queue, so never deleted from here.
+    ("CREATE TABLE plan_designs (id INTEGER PRIMARY KEY, plan_id INTEGER NOT NULL, ord INTEGER NOT NULL, name TEXT NOT NULL, "
+     "front_sha TEXT NOT NULL, front_path TEXT NOT NULL, front_index INTEGER NOT NULL DEFAULT 0, front_name TEXT NOT NULL DEFAULT '', "
+     "back_sha TEXT, back_path TEXT, back_index INTEGER, back_name TEXT, copies INTEGER NOT NULL DEFAULT 0)",),
+    ("CREATE INDEX plan_designs_plan ON plan_designs (plan_id, ord)",),
+    # Saved Freeform setups: kind 'full' keeps the artwork too, 'positions' only where things sit.
+    ("CREATE TABLE templates (id INTEGER PRIMARY KEY, name TEXT NOT NULL, mode TEXT NOT NULL, kind TEXT NOT NULL, "
+     "payload TEXT NOT NULL, created_at TEXT NOT NULL)",),
+    ("ALTER TABLE jobs ADD COLUMN plan_id INTEGER",),   # set for prints made from a plan (no queue items, no 4-up slots)
+    ("ALTER TABLE jobs ADD COLUMN side TEXT",),          # 'front' | 'back' for cards
+    ("ALTER TABLE jobs ADD COLUMN sheet_no INTEGER",),
 ]
 
 _migrated: set[Path] = set()
@@ -199,10 +213,11 @@ def restore(db, item_ids: list[int]) -> int:
 
 
 def record_job(db, item_ids: list[int], sheet: Path, start: int, labels: int, sheets: int, mono: bool,
-               cups_job: int | None = None, used_before: int | None = None) -> int:
-    cur = db.execute("INSERT INTO jobs (printed_at, sheet, start, labels, sheets, mono, cups_job, state, used_before) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?, 'sent', ?)",
-                     (now(), str(sheet), start, labels, sheets, int(mono), cups_job, used_before))
+               cups_job: int | None = None, used_before: int | None = None,
+               plan_id: int | None = None, side: str | None = None, sheet_no: int | None = None) -> int:
+    cur = db.execute("INSERT INTO jobs (printed_at, sheet, start, labels, sheets, mono, cups_job, state, used_before, "
+                     "plan_id, side, sheet_no) VALUES (?, ?, ?, ?, ?, ?, ?, 'sent', ?, ?, ?, ?)",
+                     (now(), str(sheet), start, labels, sheets, int(mono), cups_job, used_before, plan_id, side, sheet_no))
     job = cur.lastrowid
     db.executemany("UPDATE items SET status = 'printed', job_id = ? WHERE id = ?", [(job, i) for i in item_ids])
     db.commit()

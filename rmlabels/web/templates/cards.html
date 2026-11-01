@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}Cards · Labels{% endblock %}
+{% block content %}
+<h1 class="sr-only">Business cards</h1>
+<div class="layout">
+  <section class="add">
+    <form id="upload" class="card drop" hx-post="/cards/{{ plan.id }}/upload" hx-encoding="multipart/form-data" hx-target="#cards-panel">
+      <input id="files" type="file" name="files" multiple accept="{{ accept }}">
+      <label for="files">
+        <b>Add card artwork</b>
+        <span class="muted">Drop PDFs or pictures. A 2-page PDF is one card: page 1 the front, page 2 the back.</span>
+      </label>
+    </form>
+
+    <div class="card">
+      <b>One back for every card</b>
+      {% if shared_back %}
+      <div class="row"><span class="grow meta"><span class="name">{{ shared_back.name }}</span></span>
+        <button type="button" class="ghost small" hx-post="/cards/{{ plan.id }}/back/remove" hx-target="#cards-panel">Remove</button></div>
+      {% else %}
+      <small class="muted">Optional: a logo or colour used as the back of every card that has no back of its own.</small>
+      {% endif %}
+      <input type="file" name="file" accept="{{ accept }}" aria-label="Choose the shared back" hx-post="/cards/{{ plan.id }}/back"
+             hx-trigger="change" hx-encoding="multipart/form-data" hx-target="#cards-panel">
+    </div>
+
+    <form class="card" hx-post="/cards/{{ plan.id }}/nudge" hx-target="#cards-panel">
+      <b>Back alignment</b>
+      <small class="muted">If the back doesn't sit exactly behind the front, print both registration tests on plain paper (front, turn over, back),
+        hold them to the light and measure how far the crosses are apart. Enter that to move the back page. + is right / down.</small>
+      <div class="row">
+        <label class="field">Across (mm)<input type="number" name="back_dx" step="0.1" min="-10" max="10" value="{{ cal.back_dx }}"></label>
+        <label class="field">Down (mm)<input type="number" name="back_dy" step="0.1" min="-10" max="10" value="{{ cal.back_dy }}"></label>
+        <button type="submit" class="ghost small">Save</button>
+      </div>
+      <div class="row">
+        <button type="button" class="ghost small" data-arm="Tap again to print the FRONT test. Plain paper only."
+                hx-post="/cards/{{ plan.id }}/calibrate" hx-vals='{"side": "front"}' hx-trigger="armed" hx-target="#cards-panel" hx-disabled-elt="this">Front test</button>
+        <button type="button" class="ghost small" data-arm="Tap again to print the BACK test. Plain paper only."
+                hx-post="/cards/{{ plan.id }}/calibrate" hx-vals='{"side": "back"}' hx-trigger="armed" hx-target="#cards-panel" hx-disabled-elt="this">Back test</button>
+      </div>
+    </form>
+
+    <div class="card">
+      <div id="printer" hx-get="/printer" hx-indicator="#quiet" hx-trigger="load, every 30s [!document.hidden]">
+        <span class="muted">Checking the printer…</span></div>
+    </div>
+  </section>
+
+  <div class="main">
+    <div id="job">{% if chip %}{% with c = chip %}{% include "_job.html" %}{% endwith %}{% endif %}</div>
+
+    <div class="card">
+      <div class="row">
+        <input class="grow plan-name" type="text" name="name" value="{{ plan.name }}" maxlength="80" aria-label="Name of this plan"
+               hx-post="/cards/{{ plan.id }}/rename" hx-trigger="change" hx-swap="none">
+        <form method="post" action="/cards/new"><button type="submit" class="ghost small">New plan</button></form>
+        <button type="button" class="ghost small" data-arm="Tap again to put this plan away"
+                hx-post="/cards/{{ plan.id }}/archive" hx-trigger="armed" hx-disabled-elt="this">Put away</button>
+      </div>
+      {% if recent|length > 1 %}
+      <details><summary class="muted">Other plans</summary>
+        <ul class="plans">{% for r in recent if r.id != plan.id %}<li><a href="/cards/{{ r.id }}">{{ r.name }}</a>
+          <small class="muted">{{ 'back to do' if r.progress.get('front', 0) > r.progress.get('back', 0) else ('printed' if r.progress.get('front') else 'not printed') }}</small></li>{% endfor %}</ul>
+      </details>
+      {% endif %}
+    </div>
+
+    <form id="cards-settings" class="card" hx-post="/cards/{{ plan.id }}/params" hx-trigger="change" hx-target="#cards-panel" hx-sync="this:replace">
+      <div class="controls">
+        <div class="fields">
+          <label class="field">Card size
+            <select name="size">
+              {% for key, s in sizes.items() %}<option value="{{ key }}" {{ 'selected' if p.size == key }}>{{ s[0] }}</option>{% endfor %}
+              <option value="custom" {{ 'selected' if p.size == 'custom' }}>Custom…</option>
+            </select></label>
+          <label class="field">Custom width (mm)<input type="number" name="card_w" step="0.1" min="20" max="200" value="{{ '%g' % p.card_w }}"></label>
+          <label class="field">Custom height (mm)<input type="number" name="card_h" step="0.1" min="20" max="200" value="{{ '%g' % p.card_h }}"></label>
+        </div>
+        <div class="fields">
+          <label class="field">Gap between cards (mm)<input type="number" name="gutter" step="0.5" min="0" max="20" value="{{ '%g' % p.gutter }}"></label>
+          <label class="field">Margin (mm)<input type="number" name="margin" step="0.5" min="3" max="50" value="{{ '%g' % p.margin }}"></label>
+          <label class="field">Cards across (0 = most)<input type="number" name="cols" step="1" min="0" max="20" value="{{ p.cols }}"></label>
+          <label class="field">Cards down (0 = most)<input type="number" name="rows" step="1" min="0" max="20" value="{{ p.rows }}"></label>
+          <label class="field">Cards per sheet (0 = all)<input type="number" name="count" step="1" min="0" max="200" value="{{ p.count }}"></label>
+        </div>
+        <div class="fields">
+          <label class="field">Turn the paper over the
+            <select name="flip">
+              <option value="long" {{ 'selected' if p.flip == 'long' }}>long edge (like a page)</option>
+              <option value="short" {{ 'selected' if p.flip == 'short' }}>short edge (like a calendar)</option>
+            </select></label>
+          <label class="field">Artwork that isn't card-shaped
+            <select name="fit">
+              <option value="cover" {{ 'selected' if p.fit == 'cover' }}>Fill the card (crop the edges)</option>
+              <option value="contain" {{ 'selected' if p.fit == 'contain' }}>Fit inside (white borders)</option>
+            </select></label>
+          <div class="toggles"><label><input type="checkbox" name="marks" value="1" {{ 'checked' if p.marks }}>
+            <span>Cut marks<small class="muted">Small ticks in the spare paper on the front, showing where to cut.</small></span></label></div>
+        </div>
+      </div>
+    </form>
+
+    <section id="cards-panel">{{ panel|safe }}</section>
+  </div>
+  <span id="quiet" hidden></span>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<dialog id="zoom" aria-label="Sheet preview"><img alt=""><button type="button" class="ghost small" data-close aria-label="Close preview">✕</button></dialog>
+<script>
+  // Dropping or pasting a file anywhere on the page adds it as card artwork (only dragged *files*: text dragging keeps working).
+  const form = document.getElementById('upload'), input = document.getElementById('files');
+  const send = files => { if (!files.length) return; const dt = new DataTransfer();
+    for (const f of files) dt.items.add(f); input.files = dt.files; form.requestSubmit(); };
+  input.addEventListener('change', () => form.requestSubmit());
+  form.addEventListener('htmx:afterRequest', () => { input.value = ''; });
+  // After a print the toast fades in seconds, but the banner telling you to turn the sheet over must not be missed.
+  document.body.addEventListener('cards-printed', () => document.querySelector('.steps-card')?.scrollIntoView({behavior: 'smooth', block: 'center'}));
+  const hasFiles = ev => ev.dataTransfer && [...ev.dataTransfer.types].includes('Files');
+  let depth = 0;
+  document.addEventListener('dragenter', ev => { if (hasFiles(ev)) { ev.preventDefault(); if (depth++ === 0) form.classList.add('over'); } });
+  document.addEventListener('dragover', ev => { if (hasFiles(ev)) ev.preventDefault(); });
+  document.addEventListener('dragleave', ev => { if (hasFiles(ev) && --depth <= 0) { depth = 0; form.classList.remove('over'); } });
+  document.addEventListener('drop', ev => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault(); depth = 0; form.classList.remove('over');
+    send(ev.dataTransfer.files);
+  });
+  document.addEventListener('paste', ev => {
+    const files = [...ev.clipboardData.items].filter(i => i.kind === 'file').map(i => i.getAsFile());
+    if (files.length) { ev.preventDefault(); send(files.map((f, n) => new File([f], f.name && f.name !== 'image.png' ? f.name : `pasted-${Date.now()}-${n}.png`, {type: f.type}))); }
+  });
+</script>
+{% endblock %}

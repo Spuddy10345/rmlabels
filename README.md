@@ -100,6 +100,25 @@ Anyone on your tailnet can use it. To require a token from the phone Shortcut, s
 `api_token = "…"` in the config and add the header `Authorization: Bearer …` to its request.
 Logs: `~/.local/share/rmlabels/rmlabels.log` (rotated) and `~/Library/Logs/rmlabels/web.log`.
 
+### Cards tab (business cards on plain A4)
+For printing cards on uncut A4 paper and cutting them with a guillotine. Separate from the label queue: it
+has its own artwork and never touches the sheet position the Labels tab tracks.
+
+1. **Add artwork.** Drop PDFs or pictures. A 2-page PDF is one card (page 1 front, page 2 back); separate
+   files work too: add the front, then "Add back" on it, or set one shared back (a logo) for every card.
+   Several designs can share a sheet ("Cards" per design, 0 = share what's left).
+2. **Layout.** Cards are never turned; as many as fit go on (UK 85 × 55 mm gives 2 × 5). Preset sizes, custom
+   size, a gap between cards (default 2 mm: the cut goes down its middle and the artwork runs 1 mm past each
+   edge so no white shows), margin, and optional cards across / down / per sheet. The preview shows the cuts in
+   red; the cut list gives each one's distance from the sheet edge. Cut marks on the front show them on paper.
+3. **Print front, turn the sheet over, print back.** It prints with Epson Matte, High Quality, 720 dpi, colour.
+   After the front the page tells you how to turn the paper over (long edge like a page, or short edge) and
+   keeps the layout locked so the back matches. Plans are saved: come back tomorrow and the back is still there.
+   The back is printed mirrored so every card sits exactly behind its front.
+4. **If the back is off.** "Front test" / "Back test" print crosses on every card corner on plain paper. Turn
+   the sheet over as for a real run, hold it to the light, and enter how far apart the crosses are under
+   "Back alignment" (mm, + is right / down).
+
 ### iPhone share-sheet Shortcut
 
 1. Create a new Shortcut. In its details, turn on *Show in Share Sheet* and set it to accept
