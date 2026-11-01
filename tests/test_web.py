@@ -1094,3 +1094,9 @@ def test_last_printed_many_matches_last_printed(client):
         many = store.last_printed_many(db, shas)
         assert {s: many.get(s) for s in shas} == {s: store.last_printed(db, s) for s in shas}
         assert store.last_printed_many(db, []) == {} and shas[2] not in many
+
+
+def test_cross_origin_put_and_delete_refused_too(client):
+    for method in ("put", "patch", "delete"):
+        r = getattr(client, method)("/print", headers={"origin": "https://evil.example"})
+        assert r.status_code == 403

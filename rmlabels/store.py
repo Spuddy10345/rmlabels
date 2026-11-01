@@ -121,6 +121,17 @@ def last_printed_many(db, shas) -> dict[str, str]:
     return {r[0]: r[1] for r in rows}
 
 
+def save_file(name: str, data: bytes) -> tuple[str, Path]:
+    """Keep a copy of a file named by its content hash (so identical files share one copy). Returns (sha256, path).
+    Doesn't queue anything: the queue, plans and templates all point at these copies, so never delete one."""
+    sha = hashlib.sha256(data).hexdigest()
+    FILES.mkdir(parents=True, exist_ok=True)
+    path = FILES / f"{sha}{Path(name).suffix.lower()}"
+    if not path.exists():
+        path.write_bytes(data)
+    return sha, path
+
+
 def add_file(db, name: str, data: bytes, source: str) -> tuple[int, bool]:
     """Queue a file. Returns (item id, newly added). A file already waiting in
     the queue isn't added twice."""
@@ -128,10 +139,7 @@ def add_file(db, name: str, data: bytes, source: str) -> tuple[int, bool]:
     row = db.execute("SELECT id FROM items WHERE sha256 = ? AND status = 'queued'", (sha,)).fetchone()
     if row:
         return row["id"], False
-    FILES.mkdir(parents=True, exist_ok=True)
-    path = FILES / f"{sha}{Path(name).suffix.lower()}"
-    if not path.exists():
-        path.write_bytes(data)
+    sha, path = save_file(name, data)
     cur = db.execute("INSERT INTO items (kind, name, path, sha256, source, added_at) VALUES ('file', ?, ?, ?, ?, ?)",
                      (name, str(path), sha, source, now()))
     db.commit()

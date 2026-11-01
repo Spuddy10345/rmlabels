@@ -451,13 +451,22 @@ def save_sheet(out: pymupdf.Document, dest: Path) -> Path:
 PRINT_TIMEOUT = 20  # seconds for `lp` to hand the job to CUPS (not for the print itself)
 
 
-def print_sheet(dest: Path, mono: bool = False, draft: bool = False, printer: str | None = None) -> int | None:
+# Driver media presets, taken from the Epson PPD's own presets. EPIJ_Medi: 0 plain paper, 12 Epson Matte.
+PROFILES = {
+    "plain": {"media": 0, "quality": 304},   # Fine: crisp barcodes and solid text (the label sheets)
+    "matte": {"media": 12, "quality": 306},  # "Photo on Epson Matte": High Quality (cards, vinyl)
+}
+
+
+def print_sheet(dest: Path, mono: bool = False, draft: bool = False, printer: str | None = None,
+                profile: str = "plain") -> int | None:
     """Hand the sheet to CUPS. Returns the CUPS job number (None if `lp` didn't say), or raises RuntimeError
     with the reason. Success only means CUPS accepted the job; job_status() says what happened next."""
-    opts = ["PageSize=A4", "print-scaling=none", "EPIJ_Bdls=0", "EPIJ_Medi=0"]
+    media = PROFILES[profile]
+    opts = ["PageSize=A4", "print-scaling=none", "EPIJ_Bdls=0", f"EPIJ_Medi={media['media']}"]
     if not draft:
-        # Plain paper + Fine: 720 dpi, one-way head passes -> crisp barcodes and solid text
-        opts += ["EPIJ_Qual=304", "Resolution=720x720dpi", "EPIJ_Mode=3", "EPIJ_OPT_Bi_D=0"]
+        # 720 dpi, one-way head passes -> crisp barcodes and solid text
+        opts += [f"EPIJ_Qual={media['quality']}", "Resolution=720x720dpi", "EPIJ_Mode=3", "EPIJ_OPT_Bi_D=0"]
     if mono:
         opts += ["ColorModel=Mono", "EPIJ_Ink_=0"]
     cmd = ["lp", "-d", printer or CONFIG["printer"]]

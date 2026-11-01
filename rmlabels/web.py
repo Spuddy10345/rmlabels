@@ -150,9 +150,9 @@ app.add_middleware(BodyLimit)
 
 @app.middleware("http")
 async def same_origin_posts(request: Request, call_next):
-    """Stop other websites open in your browser from POSTing here (e.g. to print).
+    """Stop other websites open in your browser from POSTing (or PUTting…) here (e.g. to print).
     Browsers always send Origin on cross-site POSTs; the iOS Shortcut sends none."""
-    if request.method == "POST":
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
         origin = request.headers.get("origin")
         hosts = {request.headers.get("host"), request.headers.get("x-forwarded-host")}
         if (origin and urlsplit(origin).netloc not in hosts) or request.headers.get("sec-fetch-site") == "cross-site":
