@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.playwright-mcp/
+.DS_Store
+
+# Real labels contain names and addresses; tests that need them skip when absent
+tests/fixtures/private/
+tsbench-results/
