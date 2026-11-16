@@ -9,8 +9,16 @@
     <div class="row head">
       <b class="grow">{{ when }}</b>
       <span class="badge {{ 'bad' if state in ('Failed', 'Cancelled', 'Needs attention') }}">{{ state }}</span>
+      {% if job.plan_id %}
+      {% set plan = plan_names.get(job.plan_id) %}
+      <span class="muted">{{ job.labels }} card{{ 's' if job.labels != 1 }} · {{ job.side or 'sheet' }}</span>
+      {% else %}
       <span class="muted">{{ job.labels }} label{{ 's' if job.labels != 1 }} · {{ job.sheets }} sheet{{ 's' if job.sheets != 1 }} · from {{ job.start }}{{ ' · black' if job.mono }}</span>
+      {% endif %}
     </div>
+    {% if job.plan_id %}
+    <p class="muted plan-line">{{ 'Cards' }}: {% if plan %}<a href="/cards/{{ job.plan_id }}">{{ plan[0] }}</a>{% else %}a plan that has since been put away{% endif %}</p>
+    {% endif %}
     <ul class="queue">
       {% for it in items %}
       <li>
@@ -27,7 +35,11 @@
       <button type="button" class="ghost" data-arm="Tap again to forget this print"
               hx-post="/history/{{ job.id }}/delete" hx-trigger="armed" hx-target="closest form" hx-swap="outerHTML"
               title="Removes it from this list only; the sheet PDF stays in your sheets folder">Forget</button>
+      {% if job.plan_id %}
+      {% if plan %}<a class="button grow" href="/cards/{{ job.plan_id }}">Open the plan</a>{% endif %}
+      {% else %}
       <button type="submit" class="grow" title="Adds the ticked labels back to the queue. Nothing prints until you press Print.">Print again</button>
+      {% endif %}
     </div>
   </form>
   {% endfor %}

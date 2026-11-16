@@ -150,9 +150,9 @@ app.add_middleware(BodyLimit)
 
 @app.middleware("http")
 async def same_origin_posts(request: Request, call_next):
-    """Stop other websites open in your browser from POSTing here (e.g. to print).
+    """Stop other websites open in your browser from POSTing (or PUTting…) here (e.g. to print).
     Browsers always send Origin on cross-site POSTs; the iOS Shortcut sends none."""
-    if request.method == "POST":
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
         origin = request.headers.get("origin")
         hosts = {request.headers.get("host"), request.headers.get("x-forwarded-host")}
         if (origin and urlsplit(origin).netloc not in hosts) or request.headers.get("sec-fetch-site") == "cross-site":
@@ -304,9 +304,12 @@ def job_context(db, job, n: int = 0) -> dict:
     headline, detail = JOB_TEXT.get(state, JOB_TEXT["sent"])
     if watching and not poll and state not in core.FINAL_STATES:
         detail = "No confirmation from the printer after about 3 minutes. Check the tray and the printer's display."
+    plan = bool(job["plan_id"])  # a Cards/Freeform print: nothing was taken out of the queue, so there is nothing to put back
+    if plan and state in ("failed", "cancelled"):
+        detail = "Nothing is used up. Print it again from the plan."
     return {"id": job["id"], "state": state, "headline": headline, "detail": detail, "problem": problem,
-            "labels": job["labels"], "when": friendly(job["printed_at"]), "poll": poll, "next": n + 1,
-            "undo": state in ("failed", "cancelled"), "n_items": len(store.job_items(db, job["id"]))}
+            "labels": job["labels"], "unit": "card" if plan else "label", "when": friendly(job["printed_at"]), "poll": poll, "next": n + 1,
+            "undo": state in ("failed", "cancelled") and not plan, "n_items": len(store.job_items(db, job["id"]))}
 
 
 def recent_job_chip(db) -> dict | None:
@@ -590,7 +593,7 @@ def undo_job(request: Request, job_id: int, o: dict = Depends(controls_form), db
         job = store.get_job(db, job_id)
         if not job:
             raise StarletteHTTPException(404)
-        if job["state"] not in ("failed", "cancelled"):
+        if job["state"] not in ("failed", "cancelled") or job["plan_id"]:
             return panel(request, **o, status=409, error=True, message="Only a failed or cancelled print can be undone.")
         items = store.job_items(db, job_id)
         n = store.requeue(db, items)
@@ -667,8 +670,11 @@ def check_mail(request: Request, o: dict = Depends(controls_form)):
 def history(request: Request, before: int | None = None, db: sqlite3.Connection = Depends(get_db)):
     page = store.history(db, HISTORY_PAGE + 1, before)  # one extra, to know whether there are older prints
     jobs = [(j, items, friendly(j["printed_at"]), JOB_STATE_LABEL.get(j["state"] or "sent", "Sent")) for j, items in page[:HISTORY_PAGE]]
+    ids = sorted({j["plan_id"] for j, *_ in jobs if j["plan_id"]})
+    names = {r["id"]: (r["name"], r["mode"]) for r in db.execute(
+        f"SELECT id, name, mode FROM plans WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
     return templates.TemplateResponse(request, "history.html", {
-        "jobs": jobs, "older": page[HISTORY_PAGE - 1][0]["id"] if len(page) > HISTORY_PAGE else None})
+        "jobs": jobs, "plan_names": names, "older": page[HISTORY_PAGE - 1][0]["id"] if len(page) > HISTORY_PAGE else None})
 
 
 @app.get("/history/{job_id}/sheet.pdf")
@@ -701,3 +707,8 @@ def manifest():
         "icons": [{"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
                   {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"}],
     }, media_type="application/manifest+json")
+
+# The Cards and Freeform tabs live in web_plan.py. Imported last because it uses the names defined above.
+from . import web_plan  # noqa: E402
+
+app.include_router(web_plan.router)

@@ -92,8 +92,8 @@ def test_job_status_falls_back_to_lpstat_without_ipptool(monkeypatch):
     def run(cmd, **kw):
         if cmd[0] == "ipptool":
             raise FileNotFoundError()
-        listing = {"not-completed": "EPSON-12            user    1024   Wed 21 Oct 14:00:00 2026\n",
-                   "completed": "EPSON-11            user    1024   Wed 21 Oct 13:00:00 2026\n"}
+        listing = {"not-completed": "EPSON-12            finjo   1024   Wed 21 Oct 14:00:00 2026\n",
+                   "completed": "EPSON-11            finjo   1024   Wed 21 Oct 13:00:00 2026\n"}
         return done(listing[cmd[2]])
     monkeypatch.setattr(core.subprocess, "run", run)
     assert core.job_status(12) == ("printing", "")
@@ -143,3 +143,20 @@ def test_ipptool_gives_up_after_one_retry_without_claiming_failure(monkeypatch):
 def test_a_missing_job_is_not_mistaken_for_a_connection_problem(monkeypatch):
     calls = fake_run(monkeypatch, done(NOT_FOUND, code=1))
     assert core.job_status(99999) == ("unknown", "") and len(calls) == 1   # answered, so no retry
+
+
+def test_default_print_command_is_the_plain_paper_one(monkeypatch, tmp_path):
+    calls = fake_run(monkeypatch, done("request id is X-1 (1 file(s))\n"))
+    core.print_sheet(tmp_path / "a.pdf")
+    opts = [o for o in calls[0][0] if "=" in o]
+    assert opts == ["PageSize=A4", "print-scaling=none", "EPIJ_Bdls=0", "EPIJ_Medi=0",
+                    "EPIJ_Qual=304", "Resolution=720x720dpi", "EPIJ_Mode=3", "EPIJ_OPT_Bi_D=0"]
+
+
+def test_matte_profile_uses_epson_matte_high_quality(monkeypatch, tmp_path):
+    calls = fake_run(monkeypatch, done("request id is X-1 (1 file(s))\n"))
+    core.print_sheet(tmp_path / "a.pdf", profile="matte")
+    cmd = calls[0][0]
+    assert "EPIJ_Medi=12" in cmd and "EPIJ_Qual=306" in cmd and "EPIJ_Medi=0" not in cmd and "ColorModel=Mono" not in cmd
+    core.print_sheet(tmp_path / "a.pdf", profile="matte", draft=True)
+    assert "EPIJ_Medi=12" in calls[1][0] and not any(o.startswith("EPIJ_Qual") for o in calls[1][0])

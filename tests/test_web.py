@@ -509,7 +509,7 @@ def test_text_fitting_is_remembered_and_unchanged():
 # ── hardening: hosts, cross-site posts, uploads, the phone token, logs ────────
 def test_only_known_hosts_are_answered(client):
     assert client.get("/", headers={"host": "evil.example"}).status_code == 400   # DNS rebinding
-    for host in ("127.0.0.1:8765", "localhost:8765", "testserver", "mac.example-tailnet.ts.net"):
+    for host in ("127.0.0.1:8765", "localhost:8765", "testserver", "mac.tail9dda7a.ts.net"):
         assert client.get("/", headers={"host": host}).status_code == 200, host
     assert client.get("/", headers={"host": "nottailscale.net"}).status_code == 400
 
@@ -718,7 +718,7 @@ def test_only_typed_text_asks_the_page_to_clear_the_box(client):
 def test_page_structure_for_screen_readers_and_keyboards(client):
     r = client.get("/").text
     assert '<h1 class="sr-only">Print labels</h1>' in r and 'class="skip" href="#main"' in r and 'id="main"' in r
-    assert 'aria-current="page">Queue' in r and 'aria-current="page">History' not in r
+    assert 'aria-current="page">Labels' in r and 'aria-current="page">History' not in r
     h = client.get("/history").text
     assert 'aria-current="page">History' in h and '<h1 class="sr-only">Print history</h1>' in h
 
@@ -1094,3 +1094,9 @@ def test_last_printed_many_matches_last_printed(client):
         many = store.last_printed_many(db, shas)
         assert {s: many.get(s) for s in shas} == {s: store.last_printed(db, s) for s in shas}
         assert store.last_printed_many(db, []) == {} and shas[2] not in many
+
+
+def test_cross_origin_put_and_delete_refused_too(client):
+    for method in ("put", "patch", "delete"):
+        r = getattr(client, method)("/print", headers={"origin": "https://evil.example"})
+        assert r.status_code == 403

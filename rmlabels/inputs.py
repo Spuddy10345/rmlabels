@@ -26,7 +26,8 @@ def is_supported(name: str) -> bool:
     return Path(name).suffix.lower() in SUPPORTED
 
 
-def image_to_pdf(data: bytes) -> pymupdf.Document:
+def _open_image(data: bytes) -> Image.Image:
+    """Any supported picture as plain RGB, upright, transparency flattened onto white."""
     global _heif_registered
     if not _heif_registered:
         from pillow_heif import register_heif_opener
@@ -39,7 +40,27 @@ def image_to_pdf(data: bytes) -> pymupdf.Document:
         flat = Image.new("RGB", img.size, "white")
         flat.paste(img, mask=img.getchannel("A"))
         img = flat
-    img = img.convert("RGB")
+    return img.convert("RGB")
+
+
+def art_to_pdf(data: bytes) -> pymupdf.Document:
+    """A picture as a one-page PDF of exactly its own shape (300 dpi). Unlike image_to_pdf nothing is trimmed:
+    for a business card or a collage piece the white is part of the design."""
+    img = _open_image(data)
+    buf = io.BytesIO()
+    if img.width * img.height > 4_000_000:
+        img.save(buf, "JPEG", quality=95)   # a big photo as PNG would be tens of MB
+    else:
+        img.save(buf, "PNG")
+    doc = pymupdf.open()
+    page = doc.new_page(width=img.width * 72 / 300, height=img.height * 72 / 300)
+    page.insert_image(page.rect, stream=buf.getvalue())
+    return doc
+
+
+def image_to_pdf(data: bytes) -> pymupdf.Document:
+    """A picture as a one-page PDF, with margins (anything totally white) trimmed off."""
+    img = _open_image(data)
 
     # trim near-white margins (scans are off-white, so not just pure 255)
     bbox = img.convert("L").point(lambda v: 255 if v < 235 else 0).getbbox()
@@ -60,8 +81,9 @@ def image_to_pdf(data: bytes) -> pymupdf.Document:
     return doc
 
 
-def open_source(name: str, path: Path | None = None, data: bytes | None = None):
-    """(name, document) for a PDF or image, from a path or raw bytes.
+def open_source(name: str, path: Path | None = None, data: bytes | None = None, image=image_to_pdf):
+    """(name, document) for a PDF or image, from a path or raw bytes. `image` turns a picture into a PDF:
+    image_to_pdf for labels (trims margins), art_to_pdf where the picture must stay as it is.
 
     What the file *contains* decides how it is read, not its extension: a PNG saved as .pdf
     (or a PDF saved as .png) still works. Anything unreadable raises ValueError with a
@@ -81,7 +103,7 @@ def open_source(name: str, path: Path | None = None, data: bytes | None = None):
             if not doc.page_count:
                 raise ValueError("the PDF has no pages")
         else:
-            doc = image_to_pdf(data)
+            doc = image(data)
     except ValueError:
         raise
     except Image.DecompressionBombError as e:

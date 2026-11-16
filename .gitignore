@@ -7,4 +7,10 @@ __pycache__/
 
 # Real labels contain names and addresses; tests that need them skip when absent
 tests/fixtures/private/
+
+# Synthetic label fixtures are generated (tests/synthetic/make_synthetic_labels.py); only the agent-* scripts are kept
+tests/fixtures/synthetic/*
+!tests/fixtures/synthetic/agent-*/
+tests/fixtures/synthetic/agent-*/*
+!tests/fixtures/synthetic/agent-*/*.py
 tsbench-results/

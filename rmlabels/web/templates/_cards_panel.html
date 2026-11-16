@@ -1,0 +1,117 @@
+{% if message %}<div id="toast" aria-live="polite" hx-swap-oob="true">{% include "_flash.html" %}</div>{% endif %}
+{% if chip %}<div id="job" hx-swap-oob="true">{% with c = chip %}{% include "_job.html" %}{% endwith %}</div>{% endif %}
+<input type="hidden" id="cards-v" name="v" value="{{ version }}">
+{% set front = plan.progress.get('front', 0) %}{% set back = plan.progress.get('back', 0) %}
+
+{% if st.problem %}
+<div class="card"><p class="problem">{{ st.problem }}</p><p class="muted">Change the size, gap or margin above.</p></div>
+{% endif %}
+
+{% if st.designs and g %}
+<div class="card steps-card">
+  <ol class="steps">
+    <li class="{{ 'now' if stage == 'front' }}{{ ' done' if front }}"><b>1</b> Print the front{% if front %} <small>({{ front }} sheet{{ 's' if front != 1 }})</small>{% endif %}</li>
+    <li class="{{ 'now' if stage == 'flip' }}{{ ' done' if stage == 'done' }}"><b>2</b> Turn the sheet over</li>
+    <li class="{{ 'now' if stage == 'flip' }}{{ ' done' if stage == 'done' }}"><b>3</b> Print the back{% if back %} <small>({{ back }} sheet{{ 's' if back != 1 }})</small>{% endif %}</li>
+  </ol>
+  {% if stage == 'flip' %}
+  <div class="banner" role="status">
+    <b>Now turn the {{ 'sheet' if front == 1 else 'sheets' }} over.</b> {{ flip_text }}
+    {% if front - back > 1 %}<br>{{ front - back }} backs still to print.{% endif %}
+    <br><small>Not sure it's right? Print the Front and Back tests (left) on plain paper first.</small>
+  </div>
+  {% elif stage == 'done' %}
+  <div class="banner good" role="status"><b>Both sides are printed.</b> Cut along the red lines below, then you're done. To make another batch from this layout, print the front again.</div>
+  {% endif %}
+  {% if stage != 'front' %}
+  <div><button type="button" class="ghost small" data-arm="Tap again to forget what has been printed and start from the front"
+               hx-post="/cards/{{ plan.id }}/restart" hx-trigger="armed" hx-target="#cards-panel" hx-disabled-elt="this">Start again from the front</button></div>
+  {% endif %}
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="row head">
+    <b class="grow">Artwork</b>
+    {% if g %}<span class="muted">{{ n_cards }} card{{ 's' if n_cards != 1 }} per sheet</span>{% endif %}
+  </div>
+  {% if not st.designs %}<p class="muted empty">Nothing added yet. Drop your card files on the left.</p>{% endif %}
+  <ul class="queue designs">
+    {% for d in st.designs %}
+    <li>
+      <div class="thumb card-thumb"><img src="/cards/{{ plan.id }}/art/{{ d.id }}/front.png" alt="Front of {{ d.name }}"></div>
+      <div class="thumb card-thumb">
+        {% if d.back_path or st.shared_back %}<img src="/cards/{{ plan.id }}/art/{{ d.id }}/back.png" alt="Back of {{ d.name }}">{% else %}<span class="t small">no back</span>{% endif %}
+      </div>
+      <div class="grow meta">
+        <div class="name">{{ d.name }}</div>
+        <div class="badges">
+          <span class="badge">{{ counts.get(loop.index0, 0) }} on the sheet</span>
+          {% if d.back_path %}<span class="badge">own back</span>{% elif st.shared_back %}<span class="badge">shared back</span>{% else %}<span class="badge warn">blank back</span>{% endif %}
+        </div>
+        <div class="row tools">
+          <label class="field inline">Cards <input type="number" name="copies" min="0" max="200" value="{{ d.copies }}" title="0 = share what's left"
+                 hx-post="/cards/{{ plan.id }}/designs/{{ d.id }}/copies" hx-trigger="change" hx-target="#cards-panel"></label>
+          <label class="button ghost small filebtn">{{ 'Replace back' if d.back_path else 'Add back' }}
+            <input type="file" name="file" accept="image/*,application/pdf" hx-post="/cards/{{ plan.id }}/designs/{{ d.id }}/back" hx-trigger="change"
+                   hx-encoding="multipart/form-data" hx-target="#cards-panel"></label>
+          {% if d.back_path %}
+          <button type="button" class="ghost small" hx-post="/cards/{{ plan.id }}/designs/{{ d.id }}/swap" hx-target="#cards-panel" title="Front and back are the wrong way round">Swap sides</button>
+          <button type="button" class="ghost small" hx-post="/cards/{{ plan.id }}/designs/{{ d.id }}/back/remove" hx-target="#cards-panel">Remove back</button>
+          {% endif %}
+        </div>
+      </div>
+      <button class="ghost small" type="button" aria-label="Remove {{ d.name }}" data-arm="Remove?"
+              hx-post="/cards/{{ plan.id }}/designs/{{ d.id }}/remove" hx-trigger="armed" hx-target="#cards-panel">✕</button>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if st.designs and no_back and not st.shared_back %}
+  <p class="muted">{{ no_back }} card{{ 's' if no_back != 1 }} on the sheet {{ 'has' if no_back == 1 else 'have' }} no back and will print blank behind. Add a back to each, or one shared back.</p>
+  {% endif %}
+  <small class="muted">“Cards” is how many of that design go on each sheet. Leave it at 0 and designs share the sheet equally; the first one repeats if some slots are left over.</small>
+</div>
+
+{% if st.designs and g %}
+<div class="card">
+  <div class="row head"><b class="grow">Sheet</b>
+    <span class="muted">{{ g.cols }} across × {{ g.rows }} down{% if g.cols * g.rows != n_cards %} (using {{ n_cards }}){% endif %} · {{ '%g' % g.card_w }} × {{ '%g' % g.card_h }} mm</span></div>
+  <div class="side-previews">
+    {% for side in ('front', 'back') %}
+    <figure>
+      <figcaption>{{ side|capitalize }}{% if side == 'back' %} <span class="muted">as it prints after turning over</span>{% endif %}</figcaption>
+      <button type="button" class="zoom" data-full="/cards/{{ plan.id }}/preview/{{ side }}.png?v={{ version }}&amp;dpi=150" aria-label="Enlarge the {{ side }} preview">
+        <img src="/cards/{{ plan.id }}/preview/{{ side }}.png?v={{ version }}" width="413" height="585" loading="lazy" alt="{{ side|capitalize }} of the sheet">
+      </button>
+    </figure>
+    {% endfor %}
+  </div>
+  <small class="muted">Red dashes are the cuts, grey dashes each card's edge, blue dots keep text 3 mm inside it. These guides are only on this preview, never printed.
+    Artwork runs {{ '%g' % g.bleed }} mm past each edge so the cut leaves colour right to the card's edge.</small>
+</div>
+
+<div class="card">
+  <div class="row head"><b class="grow">Cutting</b><span class="muted">{{ cuts|length }} cut{{ 's' if cuts|length != 1 }} a sheet</span></div>
+  <ol class="cuts">
+    {% for c in cuts %}<li>{{ c.axis|capitalize }} cut, {{ '%.1f' % c.at }} mm from the {{ 'left' if c.axis == 'vertical' else 'top' }} edge</li>{% endfor %}
+  </ol>
+  <small class="muted">Stacking sheets? The cuts are the same however many go through at once. Cut all the vertical lines first, then the horizontal ones.</small>
+</div>
+
+<div class="card actions" aria-live="polite">
+  <div class="summary">
+    <b>{{ n_cards }} card{{ 's' if n_cards != 1 }}</b> a sheet{% if used_designs > 1 %}, {{ used_designs }} designs{% endif %}.
+    <span class="muted">Epson Matte, high quality, colour.</span>
+  </div>
+  <div class="row">
+    <a class="button ghost" href="/cards/{{ plan.id }}/sheet.pdf?side=front" target="_blank">Front PDF</a>
+    <a class="button ghost" href="/cards/{{ plan.id }}/sheet.pdf?side=back" target="_blank">Back PDF</a>
+    <button type="button" class="{{ 'primary' if stage != 'flip' else 'ghost' }} grow" data-arm="Tap again to print the front{{ ' (starts a new batch)' if stage == 'done' }}"
+            hx-post="/cards/{{ plan.id }}/print" hx-vals='{"side": "front"}' hx-include="#cards-v" hx-trigger="armed" hx-target="#cards-panel" hx-disabled-elt="this">Print front</button>
+    {% if stage != 'front' %}
+    <button type="button" class="{{ 'primary' if stage == 'flip' else 'ghost' }} grow" data-arm="Tap again to print the back. Is the sheet turned over?"
+            hx-post="/cards/{{ plan.id }}/print" hx-vals='{"side": "back"}' hx-include="#cards-v" hx-trigger="armed" hx-target="#cards-panel" hx-disabled-elt="this">Print back</button>
+    {% endif %}
+  </div>
+</div>
+{% endif %}

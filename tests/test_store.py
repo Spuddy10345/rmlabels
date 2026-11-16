@@ -104,3 +104,12 @@ def test_late_job_state_update_cannot_overwrite_undone(db_path, tmp_path):
         store.set_job_state(db, job_id, "undone")
         store.set_job_state(db, job_id, "failed")
         assert store.get_job(db, job_id)["state"] == "undone"
+
+
+def test_save_file_keeps_one_copy_by_hash_without_queueing(tmp_path):
+    db = store.connect()
+    before = len(store.queue(db))
+    sha, path = store.save_file("Card.PDF", b"%PDF-1.4 same bytes")
+    sha2, path2 = store.save_file("other-name.pdf", b"%PDF-1.4 same bytes")
+    assert (sha, path) == (sha2, path2) and path.suffix == ".pdf" and path.read_bytes() == b"%PDF-1.4 same bytes"
+    assert len(store.queue(db)) == before
