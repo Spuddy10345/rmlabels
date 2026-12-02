@@ -316,7 +316,7 @@ def free_preview_png(sheet: pymupdf.Document, lay: FreeLayout, side: str, dpi: i
     for it in lay.items:
         if it.side == side and it.design is None:
             shape.draw_polyline(_corners(it))
-    shape.finish(color=(0.5, 0.5, 0.5), width=0.6, dashes="[3] 0", closePath=True)
+            shape.finish(color=(0.5, 0.5, 0.5), width=0.6, dashes="[3] 0", closePath=True)   # one finish each: it closes only the last subpath
     mt, mr, mb, ml = lay.margins
     shape.draw_rect(R(ml, mt, SHEET_W - ml - mr, SHEET_H - mt - mb))
     shape.finish(color=(0.2, 0.5, 0.9), width=0.4, dashes="[3] 0")

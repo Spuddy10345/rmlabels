@@ -236,7 +236,8 @@ def test_free_sheets_open_cleanly_in_a_strict_pdf_reader(tmp_path, side):
 
 def test_preview_png_draws_guides_on_a_copy(tmp_path):
     red = art_pdf(tmp_path / "r.pdf", RED)
-    lay = layout(item(x=60, y=100, w=40, h=40), item("p", design=None, x=110, y=100, w=40, h=40, rot=45))
+    lay = layout(item(x=60, y=100, w=40, h=40), item("q", design=None, x=20, y=200, w=40, h=30),
+                 item("p", design=None, x=110, y=100, w=40, h=40, rot=45))
     sheet, _ = render.free_sheet(lay, {1: design(red)}, "front")
     page = sheet[0]
     before_draw, before_px = len(page.get_drawings()), page.get_pixmap(dpi=50).samples
@@ -269,3 +270,7 @@ def test_preview_png_draws_guides_on_a_copy(tmp_path):
     # the placeholder's rotated outline: a 40×40 box turned 45° has its top corner 28.3 mm above its centre (130, 120)
     grey = [img.getpixel((round(x * k), round(y * k))) for x in (129 + i * 0.1 for i in range(21)) for y in (91.2 + j * 0.1 for j in range(21))]
     assert any(greyish(p) for p in grey)
+    # the first placeholder (0°, x 20..60, y 200..230) is closed too: its left edge, the one an open polygon would miss
+    left = [max((img.getpixel((round(20 * k) + d, round(y * k))) for d in (-1, 0, 1)), key=lambda p: max(p) - min(p))
+            for y in (200 + i * 0.2 for i in range(150))]
+    assert any(greyish(p) for p in left)
