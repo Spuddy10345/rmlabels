@@ -17,7 +17,7 @@
       <div class="name">{{ t.name }}</div>
       <small class="muted">{{ t.summary }}</small>
     </div>
-    <form method="post" action="/free/templates/{{ t.id }}/apply"><button type="submit" class="ghost small">Use</button></form>
+    {% if t.readable %}<form method="post" action="/free/templates/{{ t.id }}/apply"><button type="submit" class="ghost small">Use</button></form>{% endif %}
     <button class="ghost small" type="button" aria-label="Delete {{ t.name }}" data-arm="Tap again to delete"
             hx-post="/free/templates/{{ t.id }}/delete" hx-vals='{"pid": {{ plan.id }}}' hx-trigger="armed" hx-target="#free-templates">✕</button>
   </li>

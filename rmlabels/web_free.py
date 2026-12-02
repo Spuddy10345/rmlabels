@@ -205,18 +205,34 @@ def free_art(pid: int, did: int, dpi: int = 100, db: sqlite3.Connection = Depend
 
 
 # ── templates ─────────────────────────────────────────────────────────────────
+def read_templates(db, tid: int | None = None) -> list[dict]:
+    """Freeform template rows, newest first. A payload that isn't a JSON object comes back as None (plans.templates would
+    raise on it), so one damaged row can be listed, refused and deleted rather than breaking the tab."""
+    sql, args = "SELECT * FROM templates WHERE mode = 'free'", ()
+    if tid is not None:
+        sql, args = sql + " AND id = ?", (tid,)
+    out = []
+    for r in db.execute(sql + " ORDER BY id DESC", args):
+        try:
+            payload = json.loads(r["payload"])
+        except (ValueError, RecursionError):
+            payload = None
+        out.append({**dict(r), "payload": payload if isinstance(payload, dict) else None})
+    return out
+
+
 def template_rows(db) -> list[dict]:
     """The Freeform templates with a one-line description of each, for the list."""
     rows = []
-    for t in plans.templates(db, "free"):
+    for t in read_templates(db):
         try:
             items = t["payload"]["layout"]["items"]
             n_art = len(t["payload"].get("art", {})) if t["kind"] == "full" else 0
             summary = (f"{len(items)} box(es), {n_art} pieces of artwork" if t["kind"] == "full"
                        else f"{len(items)} empty boxes")
-        except (KeyError, TypeError):
-            summary = "can't be read"
-        rows.append({**t, "summary": summary})
+        except (KeyError, TypeError, AttributeError):
+            summary = None
+        rows.append({**t, "summary": summary or "can't be read", "readable": summary is not None})
     return rows
 
 
@@ -226,10 +242,10 @@ def templates_list(request: Request, db, plan: dict, message: str | None = None,
 
 
 def get_template(db, tid: int) -> dict:
-    t = plans.get_template(db, tid)
-    if not t or t["mode"] != "free":
+    found = read_templates(db, tid)
+    if not found:
         raise HTTPError(404)
-    return t
+    return found[0]
 
 
 @router.post("/free/{pid}/templates", response_class=HTMLResponse)
@@ -266,7 +282,7 @@ def free_template_apply(request: Request, tid: int, db: sqlite3.Connection = Dep
         FreeLayout.from_dict(raw)
         art = payload.get("art") if t["kind"] == "full" else {}
         art = art if isinstance(art, dict) else {}
-    except (KeyError, TypeError, PlanError):
+    except (KeyError, TypeError, AttributeError, PlanError):
         raise HTTPError(422, "That template can't be read.") from None
     pid = plans.create(db, "free", t["name"], FreeLayout.default().to_dict())
     remap: dict[int, int] = {}      # the template's design id → the new plan's

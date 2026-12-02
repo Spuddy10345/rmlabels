@@ -385,3 +385,41 @@ def test_template_save_checks_its_input(client):
     assert save_tpl(client, pid, "n" * 200).status_code == 200
     names = sorted(t["name"] for t in plans.templates(store.connect(), "free"))
     assert names == ["Untitled", "n" * 80]
+
+
+def raw_template(name, payload: str, kind="full") -> int:
+    db = store.connect()
+    cur = db.execute("INSERT INTO templates (name, mode, kind, payload, created_at) VALUES (?, 'free', ?, ?, 'now')", (name, kind, payload))
+    db.commit()
+    return cur.lastrowid
+
+
+def test_a_template_with_the_wrong_layout_version_is_refused(client):
+    pid = open_plan(client)
+    bad = raw_template("Old", json.dumps({"layout": {**FreeLayout.default().to_dict(), "v": 2}, "art": {}}))
+    nolayout = raw_template("Hollow", json.dumps({"art": {}}))
+    page = client.get(f"/free/{pid}").text
+    assert "Old" in page and "Hollow" in page and page.count("Use</button>") == 1     # the old one can be tried; the hollow one can't
+    assert page.count("can&#39;t be read") == 1
+    before = len(plans.recent(store.connect(), "free"))
+    for tid in (bad, nolayout):
+        r = client.post(f"/free/templates/{tid}/apply", headers={"hx-request": "true"})
+        assert r.status_code == 422 and "That template can&#39;t be read." in r.text
+    assert len(plans.recent(store.connect(), "free")) == before           # no half-made plan is left behind
+
+
+def test_a_template_that_is_not_even_json_does_not_break_the_tab(client):
+    pid = open_plan(client)
+    good = plans.save_template(store.connect(), "Fine", "free", "positions", {"layout": FreeLayout.default().to_dict()})
+    broken = raw_template("Broken", "{not json")
+    notobj = raw_template("Scalar", "42")
+    r = client.get(f"/free/{pid}")
+    assert r.status_code == 200 and "Broken" in r.text and "Fine" in r.text
+    assert r.text.count("can&#39;t be read") == 2                          # both marked unreadable, the good one isn't
+    for tid in (broken, notobj):
+        assert 400 <= client.post(f"/free/templates/{tid}/apply").status_code < 500
+    assert client.post(f"/free/templates/{good}/apply", follow_redirects=False).status_code == 303
+    for tid in (broken, notobj):
+        r = client.post(f"/free/templates/{tid}/delete", data={"pid": pid})
+        assert r.status_code == 200 and "Broken" not in r.text
+    assert [t["name"] for t in plans.templates(store.connect(), "free")] == ["Fine"]
