@@ -36,7 +36,9 @@ _previews: dict[tuple, bytes] = {}                  # (plan token, side, dpi) �
 KEEP_ART = 60
 MAX_NOTE = W.MAX_NOTE
 LAYOUT_LOCK = threading.Lock()                      # read, compare and write a plan's layout in one go (two tabs saving)
-STALE = "This layout was changed in another tab or on another device. Reload to see it."
+STALE = "This layout was changed in another tab or on another device. Tap Reload to see it."
+# for a page from before this check (no base sent): it has no Reload of ours, and a home-screen app no browser reload
+OUT_OF_DATE = "This page is out of date, so this change wasn't saved. Tap Freeform at the top to load the current version."
 
 
 # ── state ─────────────────────────────────────────────────────────────────────
@@ -376,7 +378,7 @@ def save_layout(db, pid: int, body: bytes, base: str = "") -> JSONResponse:
         if not plan or plan["mode"] != "free" or plan["archived"]:
             return JSONResponse({"error": "This plan isn't there any more."}, status_code=404)
         if not base:
-            return JSONResponse({"error": "This page is out of date. Reload it to keep editing.", "stale": True}, status_code=428)
+            return JSONResponse({"error": OUT_OF_DATE, "stale": True}, status_code=428)
         if base != layout_rev(plan["params"]):
             return JSONResponse({"error": STALE, "stale": True}, status_code=409)
         return check_and_store(db, pid, body)

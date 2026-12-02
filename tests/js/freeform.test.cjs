@@ -204,6 +204,44 @@ test('newItem on a full side falls back to the cascade, kept inside the margins'
   assert.deepEqual([c.x, c.y], [5 + 80 + 10, 5 + 133.5 + 10]);   // centred, then 5 mm down and right per item
 });
 
+test('freeSpot always moves on: an edge a hair past a grid line does not stall it (no endless loop)', () => {
+  // a 30×10 item turned 30° whose turned box ends at x = 40.000003: within up()'s old tolerance, outside the overlap test's
+  const it = item({id: 't', x: 9.50962194323342, y: 5, w: 30, h: 10, rot: 30});
+  const lay = {...LAYOUT, snap: 10, items: [it]};
+  const b = F.rotatedBox(it);
+  assert.ok(b.x1 > 40.000002 && b.x1 < 40.000004, String(b.x1));
+  const spot = F.freeSpot(20, 10, lay, 'front');      // the old code never returned from this call
+  assert.ok(spot, 'a spot is found');
+  assert.ok(spot.x >= b.x1 - 1e-6 || spot.y >= b.y1 - 1e-6 || spot.y + 10 <= b.y0 + 1e-6, JSON.stringify(spot));
+  for (const snap of [0, 0.5, 1, 5, 10]) {            // every grid, an item ending just past a line: still answers
+    for (const d of [1e-7, 1e-6, 3e-6, 1e-5, 2e-5]) {
+      const busy = {...LAYOUT, snap, items: [item({id: 'e', x: 5, y: 5, w: 35 + d, h: 20})]};
+      const s2 = F.freeSpot(20, 10, busy, 'front');
+      assert.ok(s2 && (s2.x >= 40 + d - 1e-6 || s2.y >= 25 - 1e-6), JSON.stringify([snap, d, s2]));
+    }
+  }
+});
+
+test('canonical: the same layout whatever the key order or 5 versus 5.0', () => {
+  assert.equal(F.canonical({b: 1, a: {d: [1, {y: 2, x: 5.0}], c: 'x'}}), F.canonical(JSON.parse('{"a": {"c": "x", "d": [1, {"x": 5, "y": 2}]}, "b": 1.0}')));
+  assert.notEqual(F.canonical({a: 1}), F.canonical({a: 2}));
+  assert.notEqual(F.canonical({a: [1, 2]}), F.canonical({a: [2, 1]}));   // order of items matters
+});
+
+test('reconcile: what a refused save or a page coming back should do', () => {
+  const L0 = 'L0', L1 = 'L1', L2 = 'L2', OTHER = 'X';
+  // the server already has exactly this: a lost reply, or a second copy of the same save
+  assert.equal(F.reconcile(L1, L1, L0, [L0, L1]), 'current');
+  // the server has an earlier layout of this tab's (its own keepalive, or a save whose base it hadn't caught up with)
+  assert.equal(F.reconcile(L1, L2, L1, [L0, L1, L2]), 'resend');
+  assert.equal(F.reconcile(L0, L2, L1, [L0, L1, L2]), 'resend');
+  assert.equal(F.reconcile(L1, L2, L1, []), 'resend');         // what this tab last knew is stored: its change didn't land
+  // somebody else's layout is stored and nothing here is unsaved: show theirs
+  assert.equal(F.reconcile(OTHER, L1, L1, [L0, L1]), 'reload');
+  // somebody else's layout is stored and this tab has changes of its own: a real conflict
+  assert.equal(F.reconcile(OTHER, L2, L1, [L0, L1, L2]), 'conflict');
+});
+
 test('keyAction: shortcuts never fire while typing in a field', () => {
   for (const e of [{key: 'ArrowLeft'}, {key: 'Backspace'}, {key: 'Delete'}, {key: 'z', meta: true}, {key: 'd', ctrl: true}, {key: 'Escape'}]) {
     assert.equal(F.keyAction(e, 'field', true), null, JSON.stringify(e));

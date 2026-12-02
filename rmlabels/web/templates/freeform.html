@@ -59,6 +59,10 @@
           </div>
           <button type="button" id="ff-preview" class="ghost small">Check print preview</button>
         </div>
+        <div id="ff-stale" class="ff-stale" role="alert" hidden>
+          <span class="grow">Not saved: this layout was changed in another tab or on another device. Changes made here since then aren't kept.</span>
+          <button type="button" class="go small" data-reload>Reload</button>
+        </div>
         {% include "_free_printed.html" %}
         <div class="ff-body">
           <div class="ff-scroll"><div id="ff-sheet" class="ff-sheet" role="group"></div></div>

@@ -144,16 +144,20 @@ function fitInto(design, box, grow) {
 
 // The first place, reading rows from the top-left at the snap step, where a w × h box inside the margins doesn't
 // overlap the turned box of anything already on that side (touching is fine). null if there is none.
+// One absolute tolerance (mm) for rounding up to the grid and for the overlap test: with two different ones, an edge a
+// hair past a grid line rounded up onto that same line, still overlapped, and the scan never moved on.
 function freeSpot(w, h, layout, side) {
   const m = layout.margins, step = layout.snap > 0 ? layout.snap : 1, eps = 1e-6;
-  const up = v => round(Math.ceil(v / step - eps) * step);
+  const up = v => round(Math.ceil((v - eps) / step) * step);
   const boxes = layout.items.filter(it => it.side === side).map(rotatedBox);
   const xMax = SHEET_W - m.r - w, yMax = SHEET_H - m.b - h;
-  for (let y = up(m.t); y <= yMax + eps; y = round(y + step)) {
+  let guard = 0;
+  for (let y = up(m.t); y <= yMax + eps; y = Math.max(round(y + step), up(y + eps))) {
     for (let x = up(m.l); x <= xMax + eps; ) {
+      if (++guard > 1e6) throw new Error('freeSpot is not making progress');   // a bug, never a hang
       const hit = boxes.find(b => x < b.x1 - eps && x + w > b.x0 + eps && y < b.y1 - eps && y + h > b.y0 + eps);
       if (!hit) return {x, y};
-      x = up(hit.x1);   // past what is in the way
+      x = Math.max(round(x + step), up(hit.x1));   // past what is in the way, and always forward
     }
   }
   return null;
@@ -193,6 +197,27 @@ function keyAction(e, where, selected) {
   return null;
 }
 
+// A layout as one string, keys sorted at every level, so two copies compare equal whatever their key order or number
+// spelling (the server stores 5 as 5.0).
+function canonical(v) {
+  const sort = x => Array.isArray(x) ? x.map(sort)
+    : (x && typeof x === 'object') ? Object.fromEntries(Object.keys(x).sort().map(k => [k, sort(x[k])])) : x;
+  return JSON.stringify(sort(v));
+}
+
+// The server refused a save as stale, or the page has come back into view: what to do, from the stored layout and this
+// tab's own (all canonical strings). mine: the layout this tab wants stored (the refused body, or what is on screen);
+// known: the last layout the server confirmed to this tab; sent: layouts this tab has sent.
+//   current: the server already has it (a lost reply, a repeated save): take its revision.
+//   resend: the server has an earlier layout of this tab's, so nobody else's work is there: take its revision, save again.
+//   reload: somebody else's layout is stored and nothing here is unsaved: load it.
+//   conflict: somebody else's layout is stored and this tab has changes of its own: stop and ask for a reload.
+function reconcile(stored, mine, known, sent) {
+  if (stored === mine) return 'current';
+  if (stored === known || sent.includes(stored)) return 'resend';
+  return mine === known ? 'reload' : 'conflict';
+}
+
 // htmx requests that read the stored layout (printing, saving a template, removing artwork) or send back a new token
 // (uploading): the editor's unsaved changes go first.
 function flushesFirst(path) {
@@ -213,7 +238,7 @@ function tidy(it) {
 
 if (typeof module === 'object') {
   module.exports = {rotatedBox, snapValue, snapTargets, snapMove, resizeCorner, angleTo, snapAngle, artFrame, History,
-    fitInto, freeSpot, newItem, keyAction, flushesFirst, setCrop, tidy, tokenField};
+    fitInto, freeSpot, newItem, keyAction, flushesFirst, canonical, reconcile, setCrop, tidy, tokenField};
 }
 
 // ── page ──────────────────────────────────────────────────────────────────────
@@ -222,7 +247,10 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
   const host = $('ff-editor'), pid = host.dataset.pid, token = tokenField(() => $('free-v'));
   const scroll = host.querySelector('.ff-scroll'), sheet = $('ff-sheet');
   const itemBox = $('ff-item'), hint = $('ff-hint'), settings = $('ff-settings'), noteEl = $('ff-note');
-  const toast = (msg, action) => (window.showToast ? window.showToast(msg, action) : console.error(msg));
+  const toast = (msg, action, kind) => (window.showToast ? window.showToast(msg, action, kind) : console.error(msg));
+  // "Can't reach the server" goes again as soon as a save gets through (an automatic resend, say)
+  const offline = () => toast("Can't reach the server, so the layout isn't saved. Check your connection.", null, 'offline');
+  const online = () => document.querySelector('#toast .flash[data-kind="offline"]')?.remove();
   const note = msg => { noteEl.textContent = msg; };
 
   let state = JSON.parse($('free-layout').textContent);
@@ -410,14 +438,35 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
   }
 
   // rev is the stored layout this editor's state is based on; every save says so (If-Match), and the server refuses one
-  // based on an older layout: another tab or device saved since. Then nothing more is saved here (stale) until a reload.
+  // based on an older layout. A refusal isn't always another tab's work: it can be this tab's own keepalive, a reply
+  // that got lost, or a save sent before the last one's answer. So the stored layout is fetched and compared (reconcile):
+  // only somebody else's layout over changes of ours is a conflict. Then nothing more is saved here (stale): the
+  // #ff-stale bar stays up, whatever else the page says, until the page is loaded again.
+  // known: the last layout the server confirmed (canonical); sent: what this tab has sent lately.
   let timer = null, inflight = null, dirty = false, lastOk = true, rev = host.dataset.rev || '', stale = false;
-  function scheduleSave() { dirty = true; clearTimeout(timer); timer = stale ? null : setTimeout(flush, 400); }
+  let known = canonical(state), sent = [];
+  const staleBar = $('ff-stale');
+  const reload = () => location.reload();
+  staleBar.querySelector('[data-reload]').addEventListener('click', reload);
+  function scheduleSave() {
+    dirty = true; clearTimeout(timer); timer = stale ? null : setTimeout(flush, 400);
+    if (stale) showStale();   // every change made while stale says again that it isn't being kept
+  }
+  function remember(body) { sent.push(canonical(JSON.parse(body))); if (sent.length > 30) sent.shift(); }
 
   function showStale(message) {
-    note('Not saved: this layout was changed somewhere else. Reload to see it.');
-    toast(message || 'This layout was changed in another tab or on another device. Reload to see it.',
-      {label: 'Reload', run: () => location.reload()});
+    stale = true;
+    staleBar.hidden = false;
+    if (message || !document.querySelector('#toast .flash button.go')) {
+      toast(message || 'This layout was changed in another tab or on another device. Tap Reload to see it.',
+        {label: 'Reload', run: reload, primary: true});
+    }
+  }
+
+  async function storedNow() {
+    const r = await fetch(`/free/${pid}/layout.json`, {cache: 'no-store'});
+    if (!r.ok) throw new Error(String(r.status));
+    return r.json();
   }
 
   // Send whatever hasn't been saved yet and wait for it. Resolves true when the server has the layout on screen.
@@ -434,45 +483,71 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
     return lastOk;
   }
 
-  async function send(body) {
+  async function send(body, again = false) {
     try {
+      remember(body);
       const r = await fetch(`/free/${pid}/layout`, {method: 'POST', headers: saveHeaders(), body});
       let reply = null;
       try { reply = await r.json(); } catch (e) { /* not JSON: reported below */ }
-      if (reply && reply.stale) { stale = true; showStale(reply.error); return false; }
+      if (reply && reply.stale) return settle(body, reply.error, again);
       if (!r.ok || !reply || typeof reply.token !== 'string') {
         toast(reply && reply.error ? `The layout wasn't saved: ${reply.error}` : `The layout wasn't saved (the server answered ${r.status}).`);
         return false;
       }
       token.set(reply.token);
       rev = reply.rev;
+      known = canonical(JSON.parse(body));
+      online();
       showWarnings(reply.warnings || []);
       return true;
     } catch (e) {
-      toast("Can't reach the server, so the layout isn't saved. Check your connection.");
+      offline();
       return false;
     }
   }
 
+  // A save was refused as stale: look at what is stored before calling it a conflict.
+  async function settle(body, message, again) {
+    let now;
+    try { now = await storedNow(); } catch (e) { offline(); return false; }
+    const mine = canonical(JSON.parse(body)), v = reconcile(canonical(now.layout), mine, known, sent);
+    if (v === 'current') { rev = now.rev; token.set(now.token); known = mine; online(); return true; }
+    if (v === 'resend' && !again) { rev = now.rev; return send(body, true); }
+    showStale(message);
+    return false;
+  }
+
   function saveHeaders() { return {'Content-Type': 'application/json', 'If-Match': rev}; }
 
-  // Leaving the page: send what is left without waiting (keepalive outlives the page).
+  // Leaving the page: send what is left without waiting (keepalive outlives the page). It counts as sent: if the
+  // page comes back from the back button's cache, checkCurrent finds out whether it landed.
   addEventListener('pagehide', () => {
     if ((!timer && !dirty) || stale) return;
-    clearTimeout(timer);
-    fetch(`/free/${pid}/layout`, {method: 'POST', headers: saveHeaders(), body: JSON.stringify(state), keepalive: true});
+    clearTimeout(timer); timer = null;
+    const body = JSON.stringify(state);
+    remember(body);
+    fetch(`/free/${pid}/layout`, {method: 'POST', headers: saveHeaders(), body, keepalive: true});
+    dirty = false;
   });
 
-  // Coming back to this page (another app, another tab, or the back button's page cache): if the layout or the
-  // artwork changed elsewhere meanwhile and nothing here is waiting to be saved, load the page again to show it.
+  // Coming back to this page (another app, another tab, or the back button's page cache): compare with what is
+  // stored. Ours, or an earlier layout of ours: carry on (saving what didn't land). Somebody else's: load it, unless
+  // there are changes here, which is a conflict.
   async function checkCurrent() {
-    if (timer || dirty || inflight || stale || drag || gesture) return;
-    try {
-      const r = await fetch(`/free/${pid}/layout.json`, {cache: 'no-store'});
-      if (!r.ok) return;
-      const now = await r.json();
-      if (!timer && !dirty && !inflight && (now.rev !== rev || now.token !== token.get())) location.reload();
-    } catch (e) { /* offline: the next save says so */ }
+    const busy = () => timer || inflight || stale || drag || gesture;
+    if (busy()) return;
+    let now;
+    try { now = await storedNow(); } catch (e) { return; }   // offline: the next save says so
+    if (busy()) return;
+    const v = reconcile(canonical(now.layout), canonical(state), known, sent);
+    if (v === 'current') {
+      const ours = canonical(state) !== known;   // a save of ours whose answer never came (a keepalive) explains a new token
+      rev = now.rev; known = canonical(now.layout); dirty = false;
+      if (ours) token.set(now.token);
+      else if (now.token !== token.get()) reload();   // the artwork or the prints changed elsewhere
+    } else if (v === 'resend') { rev = now.rev; token.set(now.token); scheduleSave(); }
+    else if (v === 'reload') reload();
+    else showStale();
   }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { if (timer || dirty) flush(); } else checkCurrent();
@@ -495,6 +570,7 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
     state.grow = !!state.grow;
     token.set(e.detail.token);
     rev = e.detail.rev || rev;
+    known = canonical(state);
     hist.reset(state);
     readDesigns();
     render();

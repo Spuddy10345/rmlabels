@@ -188,10 +188,11 @@ def test_a_save_based_on_an_old_layout_is_refused(client):
 
     r = post_layout(client, pid, lay(item(did, x=99)), base=first)                 # the desktop tab, still on the old one
     assert r.status_code == 409
-    assert r.json() == {"error": "This layout was changed in another tab or on another device. Reload to see it.", "stale": True}
+    assert r.json() == {"error": "This layout was changed in another tab or on another device. Tap Reload to see it.", "stale": True}
     assert params(pid) == stored
     r = post_layout(client, pid, lay(item(did, x=99)), base=None)                  # no base at all: refused too
     assert r.status_code == 428 and r.json()["stale"] is True and params(pid) == stored
+    assert "Tap Freeform at the top" in r.json()["error"]                          # no browser reload button in the home-screen app
     assert post_layout(client, pid, lay(item(did, x=99)), base=f'"{second}"').status_code == 200   # an ETag's quotes are fine
 
     client.post(f"/free/{pid}/upload", files=[("files", ("more.pdf", art_pdf(w=30), "application/pdf"))])
@@ -244,6 +245,20 @@ def test_front_tab_says_when_its_sheet_is_already_printed(client):
     assert "hidden" not in tag
     r = client.post(f"/free/{pid}/print", data={"side": "back", "v": v_of(client, pid)})
     assert "hidden" in shown.search(r.text).group(0)                                     # both sides done: gone again
+
+
+def test_layout_json_hands_back_what_the_editor_sent(client):
+    """The editor tells its own earlier save from another tab's by comparing layout.json's layout with what it sent
+    (keys sorted, 5 and 5.0 the same): so the stored layout must be the sent one, nothing added, dropped or changed."""
+    pid, (did,) = with_art(client)
+    sent = lay(item(did, x=12.345, rot=30.5, crop={"l": 0.1, "t": 0, "r": 0.2, "b": 0}, border={"w": 0.5, "color": "#a1b2c3"}),
+               item(None, "back", 2, z=7), item(did, n=3, x=-4, y=250))
+    r = post_layout(client, pid, sent)
+    now = client.get(f"/free/{pid}/layout.json").json()
+    assert now["layout"] == sent and now["rev"] == r.json()["rev"] == rev_of(pid)   # == as in JS: 20 and 20.0 are equal
+    client.post(f"/free/{pid}/designs/{did}/remove")                                  # a change made by the server
+    now = client.get(f"/free/{pid}/layout.json").json()
+    assert now["layout"] == params(pid) and now["rev"] == rev_of(pid) and all(i["design"] is None for i in now["layout"]["items"])
 
 
 def test_print_front_then_back(client):
