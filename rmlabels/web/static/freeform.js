@@ -178,7 +178,7 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
   const host = $('ff-editor'), pid = host.dataset.pid, token = tokenField(() => $('free-v'));
   const scroll = host.querySelector('.ff-scroll'), sheet = $('ff-sheet');
   const itemBox = $('ff-item'), hint = $('ff-hint'), settings = $('ff-settings'), noteEl = $('ff-note');
-  const toast = msg => (window.showToast ? window.showToast(msg) : console.error(msg));
+  const toast = (msg, action) => (window.showToast ? window.showToast(msg, action) : console.error(msg));
   const note = msg => { noteEl.textContent = msg; };
 
   let state = JSON.parse($('free-layout').textContent);
@@ -364,13 +364,22 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
     scheduleSave();
   }
 
-  let timer = null, inflight = null, dirty = false, lastOk = true;
-  function scheduleSave() { dirty = true; clearTimeout(timer); timer = setTimeout(flush, 400); }
+  // rev is the stored layout this editor's state is based on; every save says so (If-Match), and the server refuses one
+  // based on an older layout: another tab or device saved since. Then nothing more is saved here (stale) until a reload.
+  let timer = null, inflight = null, dirty = false, lastOk = true, rev = host.dataset.rev || '', stale = false;
+  function scheduleSave() { dirty = true; clearTimeout(timer); timer = stale ? null : setTimeout(flush, 400); }
+
+  function showStale(message) {
+    note('Not saved: this layout was changed somewhere else. Reload to see it.');
+    toast(message || 'This layout was changed in another tab or on another device. Reload to see it.',
+      {label: 'Reload', run: () => location.reload()});
+  }
 
   // Send whatever hasn't been saved yet and wait for it. Resolves true when the server has the layout on screen.
   async function flush() {
     clearTimeout(timer); timer = null;
     while (inflight) await inflight;
+    if (stale) { if (dirty) showStale(); return !dirty; }
     if (!dirty) return lastOk;
     dirty = false;
     inflight = send(JSON.stringify(state));
@@ -382,14 +391,16 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
 
   async function send(body) {
     try {
-      const r = await fetch(`/free/${pid}/layout`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
+      const r = await fetch(`/free/${pid}/layout`, {method: 'POST', headers: saveHeaders(), body});
       let reply = null;
       try { reply = await r.json(); } catch (e) { /* not JSON: reported below */ }
+      if (reply && reply.stale) { stale = true; showStale(reply.error); return false; }
       if (!r.ok || !reply || typeof reply.token !== 'string') {
         toast(reply && reply.error ? `The layout wasn't saved: ${reply.error}` : `The layout wasn't saved (the server answered ${r.status}).`);
         return false;
       }
       token.set(reply.token);
+      rev = reply.rev;
       showWarnings(reply.warnings || []);
       return true;
     } catch (e) {
@@ -398,13 +409,30 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
     }
   }
 
+  function saveHeaders() { return {'Content-Type': 'application/json', 'If-Match': rev}; }
+
   // Leaving the page: send what is left without waiting (keepalive outlives the page).
   addEventListener('pagehide', () => {
-    if (!timer && !dirty) return;
+    if ((!timer && !dirty) || stale) return;
     clearTimeout(timer);
-    fetch(`/free/${pid}/layout`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(state), keepalive: true});
+    fetch(`/free/${pid}/layout`, {method: 'POST', headers: saveHeaders(), body: JSON.stringify(state), keepalive: true});
   });
-  document.addEventListener('visibilitychange', () => { if (document.hidden && (timer || dirty)) flush(); });
+
+  // Coming back to this page (another app, another tab, or the back button's page cache): if the layout or the
+  // artwork changed elsewhere meanwhile and nothing here is waiting to be saved, load the page again to show it.
+  async function checkCurrent() {
+    if (timer || dirty || inflight || stale || drag || gesture) return;
+    try {
+      const r = await fetch(`/free/${pid}/layout.json`, {cache: 'no-store'});
+      if (!r.ok) return;
+      const now = await r.json();
+      if (!timer && !dirty && !inflight && (now.rev !== rev || now.token !== token.get())) location.reload();
+    } catch (e) { /* offline: the next save says so */ }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { if (timer || dirty) flush(); } else checkCurrent();
+  });
+  addEventListener('pageshow', e => { if (e.persisted) checkCurrent(); });
 
   // Printing, saving a template and removing artwork all read the stored layout: send ours first, and don't go
   // ahead if that fails (the toast says why).
@@ -421,6 +449,7 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
     state = e.detail.layout;
     state.grow = !!state.grow;
     token.set(e.detail.token);
+    rev = e.detail.rev || rev;
     hist.reset(state);
     readDesigns();
     render();

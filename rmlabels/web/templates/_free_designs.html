@@ -12,7 +12,7 @@
         {% if size %}<small class="muted">{{ '%g' % size[0] }} × {{ '%g' % size[1] }} mm</small>{% else %}<span class="badge warn">file missing</span>{% endif %}
       </span>
     </button>
-    <button class="ghost small" type="button" aria-label="Remove {{ d.name }}" data-arm="Remove?"
+    <button class="ghost small" type="button" aria-label="Remove {{ d.name }}" data-arm="Tap again to remove; its boxes stay, empty"
             hx-post="/free/{{ plan.id }}/designs/{{ d.id }}/remove" hx-trigger="armed" hx-target="#free-designs">✕</button>
   </li>
   {% endfor %}

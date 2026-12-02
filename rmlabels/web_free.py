@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import hashlib
 import json
 import logging
 import os
 import sqlite3
+import threading
 from urllib.parse import quote
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +35,8 @@ _sizes: dict[tuple, tuple[float, float]] = {}       # (file, page) → its size 
 _previews: dict[tuple, bytes] = {}                  # (plan token, side, dpi) → PNG of a sheet
 KEEP_ART = 60
 MAX_NOTE = W.MAX_NOTE
+LAYOUT_LOCK = threading.Lock()                      # read, compare and write a plan's layout in one go (two tabs saving)
+STALE = "This layout was changed in another tab or on another device. Reload to see it."
 
 
 # ── state ─────────────────────────────────────────────────────────────────────
@@ -52,6 +56,12 @@ def free_state(db, plan: dict) -> SimpleNamespace:
     return SimpleNamespace(plan=plan, lay=lay, designs=designs, by_id={d["id"]: d for d in designs},
                            names={d["id"]: d["name"] for d in designs}, cal=cal, nudge=(cal["back_dx"], cal["back_dy"]),
                            token=plans.token(plan, designs, extra=cal))
+
+
+def layout_rev(params: dict) -> str:
+    """A short fingerprint of the stored layout alone. The editor sends it with each save (If-Match) so a tab that is
+    behind can't overwrite newer work. It is not the print token: uploads, prints and calibration don't change it."""
+    return hashlib.sha1(json.dumps(params, sort_keys=True).encode()).hexdigest()[:10]
 
 
 def printable(lay: FreeLayout, side: str) -> int:
@@ -96,8 +106,17 @@ def status(request: Request, db, plan: dict, message: str | None = None, error: 
 
 def status_context(st: SimpleNamespace) -> dict:
     n_front, n_back = printable(st.lay, "front"), printable(st.lay, "back")
-    return {"plan": st.plan, "token": st.token, "stage": P.stage(st.plan["progress"]), "n_front": n_front, "n_back": n_back,
-            "flip_text": P.FLIP_TEXT[st.lay.flip]}
+    stage = P.stage(st.plan["progress"])
+    return {"plan": st.plan, "token": st.token, "stage": stage, "n_front": n_front, "n_back": n_back,
+            "flip_text": P.FLIP_TEXT[st.lay.flip], "front_printed": stage == "flip" and n_back > 0}
+
+
+def back_to_do(plan: dict) -> bool:
+    """For the list of other plans: the front is printed and there is a back still to print."""
+    progress, items = plan["progress"], plan["params"].get("items") if isinstance(plan["params"], dict) else None
+    has_back = isinstance(items, list) and any(isinstance(i, dict) and i.get("side") == "back" and i.get("design") is not None
+                                               for i in items)
+    return has_back and progress.get("front", 0) > progress.get("back", 0)
 
 
 # ── pages ─────────────────────────────────────────────────────────────────────
@@ -107,8 +126,9 @@ def free_page(request: Request, db, plan: dict, note: str | None = None, info: s
     with W.ENGINE:
         sizes = {d["id"]: art_size(d["front_path"], d["front_index"]) for d in st.designs}
     return W.templates.TemplateResponse(request, "freeform.html", {
-        **status_context(st), "designs": st.designs, "sizes": sizes, "layout": st.lay.to_dict(),
-        "warnings": free_warnings(st.lay, st.names), "accept": ACCEPT, "recent": plans.recent(db, "free"),
+        **status_context(st), "designs": st.designs, "sizes": sizes, "layout": st.lay.to_dict(), "rev": layout_rev(plan["params"]),
+        "warnings": free_warnings(st.lay, st.names), "accept": ACCEPT,
+        "recent": [{**r, "back_to_do": back_to_do(r)} for r in plans.recent(db, "free")],
         "chip": W.recent_job_chip(db), "templates": template_rows(db), "note": W.clean_note(note), "info": W.clean_note(info),
     })
 
@@ -187,17 +207,19 @@ def free_upload(request: Request, pid: int, files: list[UploadFile] = [], db: sq
 def free_design_remove(request: Request, pid: int, did: int, db: sqlite3.Connection = Depends(W.get_db)):
     """Take a piece of artwork out of the plan. The boxes it filled stay where they were, as empty placeholders,
     and the editor is sent the new layout (it can't know otherwise) in the free-layout event."""
-    plan = get_plan(db, pid)
-    P.get_design(db, pid, did)
-    lay = free_state(db, plan).lay
-    emptied = sum(1 for i in lay.items if i.design == did)
-    lay = dataclasses.replace(lay, items=tuple(dataclasses.replace(i, design=None) if i.design == did else i for i in lay.items))
-    plans.set_params(db, pid, lay.to_dict())
-    plans.remove_design(db, did)
-    st = free_state(db, plans.get(db, pid))
+    with LAYOUT_LOCK:
+        plan = get_plan(db, pid)
+        P.get_design(db, pid, did)
+        lay = free_state(db, plan).lay
+        emptied = sum(1 for i in lay.items if i.design == did)
+        lay = dataclasses.replace(lay, items=tuple(dataclasses.replace(i, design=None) if i.design == did else i for i in lay.items))
+        plans.set_params(db, pid, lay.to_dict())
+        plans.remove_design(db, did)
+        st = free_state(db, plans.get(db, pid))
     msg = f"Removed. {emptied} box(es) it filled are now empty." if emptied else "Removed."
     reply = designs_list(request, db, st, msg)
-    reply.headers["HX-Trigger"] = json.dumps({"free-layout": {"layout": st.lay.to_dict(), "token": st.token}})
+    reply.headers["HX-Trigger"] = json.dumps({"free-layout": {
+        "layout": st.lay.to_dict(), "token": st.token, "rev": layout_rev(st.plan["params"])}})
     return reply
 
 
@@ -333,19 +355,34 @@ def free_template_delete(request: Request, tid: int, pid: int = Form(...), db: s
 # ── the layout ────────────────────────────────────────────────────────────────
 @router.post("/free/{pid}/layout")
 async def free_layout(request: Request, pid: int, db: sqlite3.Connection = Depends(W.get_db)):
-    """Store the editor's layout. Answers JSON either way: {"token", "warnings"}, or {"error"} with a 4xx."""
+    """Store the editor's layout. Answers JSON either way: {"token", "rev", "warnings"}, or {"error"} with a 4xx.
+
+    The If-Match header is the revision (layout_rev) the editor's layout is based on. A save based on anything but
+    the stored layout is refused with 409 {"stale": true}: another tab or device has saved since, and storing this
+    one would silently throw that work away. A save with no base at all is refused too (428): every editor sends one,
+    so a request without it comes from a page older than this check, which can't know what it would overwrite."""
     body = bytearray()
     async for chunk in request.stream():   # stop reading at the limit rather than taking in the whole upload allowance
         body += chunk
         if len(body) > MAX_LAYOUT_BYTES:
             return JSONResponse({"error": "That layout is too big."}, status_code=413)
-    return await run_in_threadpool(save_layout, db, pid, bytes(body))
+    base = request.headers.get("if-match", "").strip().strip('"')
+    return await run_in_threadpool(save_layout, db, pid, bytes(body), base)
 
 
-def save_layout(db, pid: int, body: bytes) -> JSONResponse:
-    plan = plans.get(db, pid)
-    if not plan or plan["mode"] != "free" or plan["archived"]:
-        return JSONResponse({"error": "This plan isn't there any more."}, status_code=404)
+def save_layout(db, pid: int, body: bytes, base: str = "") -> JSONResponse:
+    with LAYOUT_LOCK:
+        plan = plans.get(db, pid)
+        if not plan or plan["mode"] != "free" or plan["archived"]:
+            return JSONResponse({"error": "This plan isn't there any more."}, status_code=404)
+        if not base:
+            return JSONResponse({"error": "This page is out of date. Reload it to keep editing.", "stale": True}, status_code=428)
+        if base != layout_rev(plan["params"]):
+            return JSONResponse({"error": STALE, "stale": True}, status_code=409)
+        return check_and_store(db, pid, body)
+
+
+def check_and_store(db, pid: int, body: bytes) -> JSONResponse:
     try:
         raw = json.loads(body)
     except (ValueError, RecursionError):   # ValueError covers bad JSON, bad UTF-8 and over-long integers
@@ -357,8 +394,16 @@ def save_layout(db, pid: int, body: bytes) -> JSONResponse:
         return JSONResponse({"error": str(e)}, status_code=422)
     plans.set_params(db, pid, lay.to_dict())
     plan = plans.get(db, pid)
-    return JSONResponse({"token": plans.token(plan, designs, extra=P.calibration(db)),
+    return JSONResponse({"token": plans.token(plan, designs, extra=P.calibration(db)), "rev": layout_rev(plan["params"]),
                          "warnings": free_warnings(lay, {d["id"]: d["name"] for d in designs})})
+
+
+@router.get("/free/{pid}/layout.json")
+def free_layout_now(pid: int, db: sqlite3.Connection = Depends(W.get_db)):
+    """The stored layout, its revision and the print token: an editor coming back to the screen checks it is current."""
+    st = free_state(db, get_plan(db, pid))
+    return JSONResponse({"rev": layout_rev(st.plan["params"]), "token": st.token, "layout": st.plan["params"]},
+                        headers={"Cache-Control": "no-store"})
 
 
 # ── sheets ────────────────────────────────────────────────────────────────────

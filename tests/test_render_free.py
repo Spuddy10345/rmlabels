@@ -105,6 +105,30 @@ def test_crop_removes_that_part_of_the_art(tmp_path):
         assert colour_at(page, x, y) == BLUE
 
 
+@pytest.mark.parametrize("rot", [30, 90, 200])
+def test_crop_and_rotation_together(tmp_path, rot):
+    """Art 80×40, red on its left half and blue on its right. Cropping a quarter off the left leaves 60×40 (red for the
+    first third, blue after), the box's own shape, so nothing more is cut. Turned clockwise about the box's centre
+    (50, 50), red must sit at the turned left of the box, blue at the turned right, and nothing outside the turned
+    box: not the cropped-off red either, which would land just past the box's left end."""
+    import math
+    art = split_pdf(tmp_path / "s.pdf", RED, BLUE, w=80, h=40)
+    sheet, _ = render.free_sheet(layout(item(x=20, y=30, w=60, h=40, rot=rot, crop={"l": 0.25, "t": 0, "r": 0, "b": 0})),
+                                 {1: design(art)}, "front")
+    page = sheet[0]
+    a = math.radians(rot)
+
+    def at(u, v):   # a point (u, v) mm from the box's centre in the box's own frame, on the sheet
+        return colour_at(page, 50 + u * math.cos(a) - v * math.sin(a), 50 + u * math.sin(a) + v * math.cos(a))
+
+    for u, v in ((-20, 0), (-25, -15), (-15, 15)):
+        assert at(u, v) == RED, (u, v)
+    for u, v in ((0, 0), (25, -15), (20, 15), (-5, 10)):
+        assert at(u, v) == BLUE, (u, v)
+    for u, v in ((-40, 0), (-34, 0), (34, 0), (0, 24), (0, -24), (-40, 15)):
+        assert at(u, v) == WHITE, (u, v)
+
+
 def test_cover_fit_never_stretches(tmp_path):
     art = bands_pdf(tmp_path / "b.pdf")                      # square art in a 2:1 box: top and bottom quarters are cut
     sheet, _ = render.free_sheet(layout(item(x=20, y=30, w=60, h=30)), {1: design(art)}, "front")

@@ -5,7 +5,7 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
-from rmlabels import core, plans, store, web
+from rmlabels import core, plans, store, web, web_free
 from rmlabels.core import MM
 from rmlabels.layout import FreeLayout
 
@@ -56,9 +56,23 @@ def lay(*items) -> dict:
     return {**FreeLayout.default().to_dict(), "items": list(items)}
 
 
-def post_layout(client, pid, body, **headers):
+def rev_of(pid) -> str | None:
+    """The stored layout's revision: what an editor that is up to date sends with its next save."""
+    plan = plans.get(store.connect(), pid)
+    return web_free.layout_rev(plan["params"]) if plan else None
+
+
+def post_layout(client, pid, body, base=..., **headers):
+    """Save a layout as the editor does, based on the stored one unless `base` says otherwise (None: no base at all)."""
     raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+    base = rev_of(pid) if base is ... else base
+    if base is not None:
+        headers["if-match"] = base
     return client.post(f"/free/{pid}/layout", content=raw, headers={"content-type": "application/json", **headers})
+
+
+def page_rev(client, pid) -> str:
+    return re.search(r'id="ff-editor"[^>]*data-rev="(\w+)"', client.get(f"/free/{pid}").text).group(1)
 
 
 def v_of(client, pid) -> str:
@@ -91,6 +105,7 @@ def test_upload_makes_one_design_per_page(client):
     r = upload(client, pid, "sheet.pdf", data)
     assert "already added" in r.text and len(plans.designs(store.connect(), pid)) == 3
     assert 'id="free-v"' in r.text                                    # the token moves with the artwork
+    assert 'data-arm="Tap again to remove; its boxes stay, empty"' in r.text     # says what removing does to the sheet
 
     png = client.get(f"/free/{pid}/art/{ds[0]['id']}.png", params={"dpi": 30})
     assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
@@ -155,7 +170,80 @@ def test_removing_artwork_leaves_placeholders(client):
     assert stored["items"][0]["x"] == 20
     event = json.loads(r.headers["hx-trigger"])["free-layout"]
     assert event["layout"] == stored and event["token"] == v_of(client, pid)
+    assert event["rev"] == rev_of(pid) == page_rev(client, pid)          # the editor's next save is based on this
     assert client.post(f"/free/{pid}/designs/{a}/remove").status_code == 404
+
+
+def test_a_save_based_on_an_old_layout_is_refused(client):
+    """Two tabs (or a phone and a desktop) on one plan: the one that is behind can't overwrite the other's work."""
+    pid, (did,) = with_art(client)
+    first = page_rev(client, pid)
+    assert first == rev_of(pid)
+    r = post_layout(client, pid, lay(item(did)), base=first)                       # the phone saves
+    assert r.status_code == 200
+    second = r.json()["rev"]
+    assert second != first and second == rev_of(pid) == page_rev(client, pid)
+    assert r.json()["token"] == v_of(client, pid)
+    stored = params(pid)
+
+    r = post_layout(client, pid, lay(item(did, x=99)), base=first)                 # the desktop tab, still on the old one
+    assert r.status_code == 409
+    assert r.json() == {"error": "This layout was changed in another tab or on another device. Reload to see it.", "stale": True}
+    assert params(pid) == stored
+    r = post_layout(client, pid, lay(item(did, x=99)), base=None)                  # no base at all: refused too
+    assert r.status_code == 428 and r.json()["stale"] is True and params(pid) == stored
+    assert post_layout(client, pid, lay(item(did, x=99)), base=f'"{second}"').status_code == 200   # an ETag's quotes are fine
+
+    client.post(f"/free/{pid}/upload", files=[("files", ("more.pdf", art_pdf(w=30), "application/pdf"))])
+    client.post(f"/free/{pid}/print", data={"side": "front", "v": v_of(client, pid)})
+    assert rev_of(pid) == web_free.layout_rev(params(pid))                          # uploads and prints don't move it
+    r = client.get(f"/free/{pid}/layout.json")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    assert r.json() == {"rev": rev_of(pid), "token": v_of(client, pid), "layout": params(pid)}
+    assert client.get("/free/99999/layout.json").status_code == 404
+
+
+def test_art_pictures_are_capped_in_pixels_not_just_dpi(client):
+    pid = open_plan(client)
+    upload(client, pid, "banner.pdf", art_pdf(w=1000, h=400))                 # 1 m wide: 5906 px at 150 dpi
+    (d,) = plans.designs(store.connect(), pid)
+    png = client.get(f"/free/{pid}/art/{d['id']}.png", params={"dpi": 150})
+    pix = pymupdf.Pixmap(png.content)
+    assert png.status_code == 200 and max(pix.width, pix.height) <= 3000 and pix.width > 2900
+    small = pymupdf.Pixmap(client.get(f"/free/{pid}/art/{d['id']}.png", params={"dpi": 30}).content)
+    assert abs(small.width - 1000 / 25.4 * 30) < 1                            # under the cap the dpi is as asked
+
+
+def test_other_plans_say_back_to_do_only_when_there_is_a_back(client):
+    front_only, (a,) = with_art(client)
+    post_layout(client, front_only, lay(item(a)))
+    client.post(f"/free/{front_only}/print", data={"side": "front", "v": v_of(client, front_only)})
+    both = int(client.post("/free/new", follow_redirects=False).headers["location"].rsplit("/", 1)[1])
+    upload(client, both)
+    (b,) = [d["id"] for d in plans.designs(store.connect(), both)]
+    post_layout(client, both, lay(item(b), item(b, "back", 2)))
+    client.post(f"/free/{both}/print", data={"side": "front", "v": v_of(client, both)})
+    fresh = int(client.post("/free/new", follow_redirects=False).headers["location"].rsplit("/", 1)[1])
+    page = client.get(f"/free/{fresh}").text
+
+    def said(pid):
+        return re.search(rf'href="/free/{pid}">[^<]*</a>\s*<small class="muted">([^<]*)</small>', page).group(1)
+    assert said(front_only) == "printed" and said(both) == "back to do"
+
+
+def test_front_tab_says_when_its_sheet_is_already_printed(client):
+    pid, (did,) = with_art(client)
+    post_layout(client, pid, lay(item(did), item(did, "back", 2)))
+    note = "The front is printed; changes here aren't on that sheet."
+    shown = re.compile(r'<p id="ff-printed"[^>]*>')
+    assert "hidden" in shown.search(client.get(f"/free/{pid}").text).group(0)          # nothing printed yet
+    r = client.post(f"/free/{pid}/print", data={"side": "front", "v": v_of(client, pid)})
+    tag = shown.search(r.text).group(0)
+    assert 'hx-swap-oob="true"' in tag and "hidden" not in tag and note in r.text       # the print reply shows it at once
+    tag = shown.search(client.get(f"/free/{pid}").text).group(0)
+    assert "hidden" not in tag
+    r = client.post(f"/free/{pid}/print", data={"side": "back", "v": v_of(client, pid)})
+    assert "hidden" in shown.search(r.text).group(0)                                     # both sides done: gone again
 
 
 def test_print_front_then_back(client):

@@ -351,15 +351,18 @@ def design_thumb(pid: int, did: int, side: str, db: sqlite3.Connection = Depends
     return Response(page_png(_thumbs, path, index, 40, 200), media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
-def page_png(cache: dict, path: str, index: int, dpi: int, keep: int) -> bytes:
-    """One artwork page as a PNG, kept in `cache` (at most `keep` of them). 404 if the page can't be read."""
+def page_png(cache: dict, path: str, index: int, dpi: int, keep: int, max_px: int = 3000) -> bytes:
+    """One artwork page as a PNG, kept in `cache` (at most `keep` of them). 404 if the page can't be read.
+    At most `max_px` pixels on the long side, whatever the dpi: a poster-sized page at 150 dpi would be enormous."""
     key = (path, index, dpi)
     with W.ENGINE:
         if key not in cache:
             doc = None
             try:
                 doc = render.open_art(path)
-                cache[key] = doc[index].get_pixmap(dpi=dpi).tobytes("png")
+                page = doc[index]
+                long_in = max(page.rect.width, page.rect.height) / 72
+                cache[key] = page.get_pixmap(dpi=max(1, min(dpi, int(max_px / long_in)))).tobytes("png")
             except (ValueError, RuntimeError, OSError, IndexError):
                 raise HTTPError(404) from None
             finally:

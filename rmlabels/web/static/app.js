@@ -1,13 +1,19 @@
 // Feedback for everything htmx can't report by itself: network failures, timeouts, dismissing and fading the toast.
 const toast = () => document.getElementById('toast');
 
-function show(message) {
+// action: an optional {label, run} button beside the message (freeform.js offers Reload this way).
+function show(message, action) {
   const el = toast();
   el.replaceChildren();
   const box = el.appendChild(document.createElement('div'));
   box.className = 'flash error'; box.setAttribute('role', 'alert');
   const text = box.appendChild(document.createElement('span'));
   text.className = 'grow'; text.textContent = message;
+  if (action) {
+    const b = box.appendChild(document.createElement('button'));
+    b.type = 'button'; b.className = 'ghost small'; b.textContent = action.label;
+    b.addEventListener('click', action.run);
+  }
   const x = box.appendChild(document.createElement('button'));
   x.type = 'button'; x.className = 'ghost small'; x.setAttribute('aria-label', 'Dismiss'); x.dataset.dismiss = '';
   x.textContent = '✕';
