@@ -121,6 +121,12 @@ class History {
   redo() { this.tag = null; return this.at < this.states.length - 1 ? clone(this.states[++this.at]) : null; }
 }
 
+// The page's layout token lives in the hidden #free-v, which htmx replaces out of band after uploads, artwork removals
+// and prints. Keeping the element would leave us writing to a detached copy, so it is found again on every use.
+function tokenField(find) {
+  return {get: () => (find() || {}).value || '', set: v => { const el = find(); if (el) el.value = v; }};
+}
+
 function clone(v) { return JSON.parse(JSON.stringify(v)); }
 function newId() { return 'i' + Math.random().toString(36).slice(2, 12); }
 
@@ -163,13 +169,13 @@ function tidy(it) {
 
 if (typeof module === 'object') {
   module.exports = {rotatedBox, snapValue, snapTargets, snapMove, resizeCorner, angleTo, snapAngle, artFrame, History,
-    fitInto, newItem, setCrop, tidy};
+    fitInto, newItem, setCrop, tidy, tokenField};
 }
 
 // ── page ──────────────────────────────────────────────────────────────────────
 if (typeof document === 'object' && document.getElementById('ff-editor')) (() => {
   const $ = id => document.getElementById(id);
-  const host = $('ff-editor'), pid = host.dataset.pid, token = $('free-v');
+  const host = $('ff-editor'), pid = host.dataset.pid, token = tokenField(() => $('free-v'));
   const scroll = host.querySelector('.ff-scroll'), sheet = $('ff-sheet');
   const itemBox = $('ff-item'), hint = $('ff-hint'), settings = $('ff-settings'), noteEl = $('ff-note');
   const toast = msg => (window.showToast ? window.showToast(msg) : console.error(msg));
@@ -383,7 +389,7 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
         toast(reply && reply.error ? `The layout wasn't saved: ${reply.error}` : `The layout wasn't saved (the server answered ${r.status}).`);
         return false;
       }
-      token.value = reply.token;
+      token.set(reply.token);
       showWarnings(reply.warnings || []);
       return true;
     } catch (e) {
@@ -414,7 +420,7 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
     clearTimeout(timer); timer = null; dirty = false;
     state = e.detail.layout;
     state.grow = !!state.grow;
-    token.value = e.detail.token;
+    token.set(e.detail.token);
     hist.reset(state);
     readDesigns();
     render();
@@ -527,7 +533,7 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
     if (!(await flush())) return;
     const dialog = $('zoom'), img = dialog.querySelector('img');
     img.alt = `Print preview of the ${side}`;
-    img.src = `/free/${pid}/preview/${side}.png?v=${encodeURIComponent(token.value)}&dpi=150`;
+    img.src = `/free/${pid}/preview/${side}.png?v=${encodeURIComponent(token.get())}&dpi=150`;
     dialog.showModal();
   });
 

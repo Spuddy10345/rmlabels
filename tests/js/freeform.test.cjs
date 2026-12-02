@@ -187,3 +187,18 @@ test('tidy keeps an item inside the limits the server checks', () => {
   const t = F.tidy(item({x: -700, y: 12.345678, w: 1, h: 900, rot: -30}));
   assert.deepEqual([t.x, t.y, t.w, t.h, t.rot], [-600, 12.346, 2, 600, 330]);
 });
+
+test('tokenField finds #free-v each time: htmx swaps the element out of band', () => {
+  let el = {value: 'old'};
+  const token = F.tokenField(() => el);
+  assert.equal(token.get(), 'old');
+  const detached = el;
+  el = {value: 'from-upload'};            // htmx put a new input in its place
+  assert.equal(token.get(), 'from-upload');
+  token.set('from-save');
+  assert.equal(el.value, 'from-save');
+  assert.equal(detached.value, 'old');    // the old node is not written to
+  el = null;                              // no field at all: nothing to read or write, no error
+  assert.equal(token.get(), '');
+  token.set('x');
+});
