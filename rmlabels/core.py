@@ -463,7 +463,9 @@ def print_sheet(dest: Path, mono: bool = False, draft: bool = False, printer: st
     """Hand the sheet to CUPS. Returns the CUPS job number (None if `lp` didn't say), or raises RuntimeError
     with the reason. Success only means CUPS accepted the job; job_status() says what happened next."""
     media = PROFILES[profile]
-    opts = ["PageSize=A4", "print-scaling=none", "EPIJ_Bdls=0", f"EPIJ_Medi={media['media']}"]
+    # outputorder=normal: the XP-2200's PPD says DefaultOutputOrder: Reverse, which prints the last page first. Page 1 is the
+    # part-used sheet's layout (place() fills its free labels first), so it must go onto the first sheet the printer takes.
+    opts = ["PageSize=A4", "print-scaling=none", "outputorder=normal", "EPIJ_Bdls=0", f"EPIJ_Medi={media['media']}"]
     if not draft:
         # 720 dpi, one-way head passes -> crisp barcodes and solid text
         opts += [f"EPIJ_Qual={media['quality']}", "Resolution=720x720dpi", "EPIJ_Mode=3", "EPIJ_OPT_Bi_D=0"]

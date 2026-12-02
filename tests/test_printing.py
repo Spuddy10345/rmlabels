@@ -149,7 +149,7 @@ def test_default_print_command_is_the_plain_paper_one(monkeypatch, tmp_path):
     calls = fake_run(monkeypatch, done("request id is X-1 (1 file(s))\n"))
     core.print_sheet(tmp_path / "a.pdf")
     opts = [o for o in calls[0][0] if "=" in o]
-    assert opts == ["PageSize=A4", "print-scaling=none", "EPIJ_Bdls=0", "EPIJ_Medi=0",
+    assert opts == ["PageSize=A4", "print-scaling=none", "outputorder=normal", "EPIJ_Bdls=0", "EPIJ_Medi=0",
                     "EPIJ_Qual=304", "Resolution=720x720dpi", "EPIJ_Mode=3", "EPIJ_OPT_Bi_D=0"]
 
 
@@ -160,3 +160,12 @@ def test_matte_profile_uses_epson_matte_high_quality(monkeypatch, tmp_path):
     assert "EPIJ_Medi=12" in cmd and "EPIJ_Qual=306" in cmd and "EPIJ_Medi=0" not in cmd and "ColorModel=Mono" not in cmd
     core.print_sheet(tmp_path / "a.pdf", profile="matte", draft=True)
     assert "EPIJ_Medi=12" in calls[1][0] and not any(o.startswith("EPIJ_Qual") for o in calls[1][0])
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"mono": True}, {"draft": True}, {"profile": "matte"}, {"profile": "matte", "draft": True}])
+def test_every_print_asks_for_page_one_first(monkeypatch, tmp_path, kwargs):
+    """The XP-2200's PPD says DefaultOutputOrder: Reverse. Page 1 holds the part-used sheet's layout, so it must be printed
+    first, onto the sheet the user loaded to go first, not last onto a fresh one."""
+    calls = fake_run(monkeypatch, done("request id is X-1 (1 file(s))\n"))
+    core.print_sheet(tmp_path / "a.pdf", **kwargs)
+    assert "outputorder=normal" in calls[0][0] and "outputorder=reverse" not in calls[0][0]
