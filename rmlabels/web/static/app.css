@@ -231,6 +231,7 @@ button.armed {
   .controls { gap: 16px; }
   .previews { grid-template-columns: 1fr; }
   .card { padding: 12px; }
+  .reopen > :first-child { flex-basis: 100%; }   /* History: the main action on its own line, the others share the next */
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }

@@ -1,12 +1,15 @@
 import email.message
 import sqlite3
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
 from conftest import private
-from rmlabels import core, mail, store, web
+from rmlabels import core, mail, plans, store, web
+from rmlabels.layout import CardParams, FreeLayout
 
 
 @pytest.fixture
@@ -812,7 +815,7 @@ def test_history_pages_and_says_how_each_print_went(client):
     older = re.search(r'href="/history\?before=(\d+)"', page1).group(1)
     page2 = client.get("/history", params={"before": older}).text
     assert jobs_in_history(page2) == min(web.HISTORY_PAGE, before + 25 - web.HISTORY_PAGE)
-    assert "Print again" in page1 and "Queue ticked again" not in page1
+    assert "Open again in Labels" in page1 and "Queue ticked again" not in page1
 
 
 def test_history_query_count_does_not_grow_with_the_number_of_prints(client):
@@ -864,6 +867,104 @@ def test_printer_line_reports_problems_and_is_cached(client, monkeypatch):
     monkeypatch.setattr(web, "_printer", (0.0, ("unknown", "")))
     assert "isn't available" in client.get("/printer").text
     assert "Checking the printer" in client.get("/").text and 'hx-get="/printer"' in client.get("/").text
+
+
+# ── History: open a label print again in Labels, Freeform or Cards ────────────
+def pages_pdf(pages: int, tag: str) -> bytes:
+    """A PDF of `pages` pages whose content (and so its stored file) is unique to `tag`."""
+    doc = pymupdf.open()
+    for n in range(pages):
+        doc.new_page(width=200, height=300).insert_text((20, 40), f"{tag} {n}")
+    return doc.tobytes()
+
+
+def label_job(*entries) -> tuple[int, list[int]]:
+    """A recorded label print of these items: (name, bytes) for a file, a str for a text label. (job id, item ids)."""
+    with store.session() as db:
+        ids = [store.add_text(db, e, "upload") if isinstance(e, str) else store.add_file(db, e[0], e[1], "upload")[0]
+               for e in entries]
+        job = store.record_job(db, ids, web.CONFIG["out_dir"] / "x.pdf", 1, len(ids), 1, False)
+    return job, ids
+
+
+def opened_plan(r, mode) -> tuple[int, str]:
+    """(new plan id, its note) from an Open in redirect."""
+    assert r.status_code == 303, r.text
+    url = urlsplit(r.headers["location"])
+    assert url.path.startswith(f"/{mode}/")
+    return int(url.path.rsplit("/", 1)[1]), parse_qs(url.query).get("note", [""])[0]
+
+
+def test_label_print_opens_again_in_labels(client):
+    _, (_, b) = label_job(("again.pdf", pages_pdf(1, "again")), "FRAGILE")
+    h = client.get("/history").text
+    assert "Open again in Labels" in h and "Print again" not in h
+    r = client.post("/history/requeue", data={"item": [str(b)]}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    assert [(it["name"], it["source"]) for it in store.queue(store.connect())] == [("FRAGILE", "reprint")]   # only the ticked one
+
+
+def test_label_print_opens_in_freeform_with_only_the_ticked_files(client):
+    job, (a, _, t) = label_job(("two.pdf", pages_pdf(2, "two")), ("one.pdf", pages_pdf(1, "one")), "FRAGILE")
+    _, (x,) = label_job(("elsewhere.pdf", pages_pdf(1, "elsewhere")))
+    before = [[dict(i) for i in items] for _, items in store.history(store.connect())]
+    r = client.post(f"/history/{job}/open/free", data={"item": [str(a), str(t), str(x)]}, follow_redirects=False)
+    pid, note = opened_plan(r, "free")
+    db = store.connect()
+    plan = plans.get(db, pid)
+    assert plan["mode"] == "free" and plan["params"] == FreeLayout.default().to_dict()
+    assert plan["name"] == f"From print {web.friendly(store.get_job(db, job)['printed_at'])}"
+    designs = plans.designs(db, pid)                     # not one.pdf (unticked), nor elsewhere.pdf (another print's item)
+    assert [(d["name"], d["front_index"], d["back_path"]) for d in designs] == [("two p1", 0, None), ("two p2", 1, None)]
+    assert (designs[0]["front_sha"], designs[0]["front_path"]) == (store.get_item(db, a)["sha256"], store.get_item(db, a)["path"])
+    assert "Tap each artwork to put it on the sheet." in note and "Skipped 1 text label" in note
+    assert "Tap each artwork to put it on the sheet." in client.get(r.headers["location"]).text
+    assert [[dict(i) for i in items] for _, items in store.history(db)] == before and store.queue(db) == []   # History untouched
+
+
+def test_label_print_opens_in_cards_and_pairs_two_page_pdfs(client):
+    job, (a, b) = label_job(("pair.pdf", pages_pdf(2, "pair")), ("three.pdf", pages_pdf(3, "three")))
+    r = client.post(f"/history/{job}/open/cards", data={"item": [str(a), str(b)]}, follow_redirects=False)
+    pid, note = opened_plan(r, "cards")
+    db = store.connect()
+    plan = plans.get(db, pid)
+    assert plan["mode"] == "cards" and plan["params"] == CardParams().to_dict() and plan["name"].startswith("From print ")
+    assert [(d["name"], d["front_index"], d["back_index"]) for d in plans.designs(db, pid)] == [
+        ("pair", 0, 1), ("three p1", 0, None), ("three p2", 1, None), ("three p3", 2, None)]
+    assert note == "" and client.get(r.headers["location"]).status_code == 200
+    r = client.post(f"/history/{job}/open/cards", data={"item": [str(a)]}, headers={"hx-request": "true"})
+    assert r.status_code == 204 and r.headers["hx-redirect"].startswith("/cards/")
+
+
+def test_missing_file_is_skipped_with_a_note(client):
+    job, (a, b) = label_job(("kept.pdf", pages_pdf(1, "kept")), ("gone.pdf", pages_pdf(1, "gone-missing")))
+    _, (c,) = label_job(("pathless.pdf", pages_pdf(1, "pathless")))
+    with store.session() as db:
+        Path(store.get_item(db, b)["path"]).unlink()
+        db.execute("UPDATE items SET path = NULL, job_id = ? WHERE id = ?", (job, c))      # a damaged row: no stored copy at all
+        db.commit()
+    r = client.post(f"/history/{job}/open/cards", data={"item": [str(a), str(b), str(c)]}, follow_redirects=False)
+    pid, note = opened_plan(r, "cards")
+    assert [d["name"] for d in plans.designs(store.connect(), pid)] == ["kept"]
+    assert "gone.pdf, pathless.pdf: file missing" in note
+    assert "gone.pdf" in client.get(r.headers["location"]).text          # the Cards page shows the note too
+
+
+def test_nothing_usable_ticked_goes_back_to_history_with_a_note(client):
+    job, (a, t) = label_job(("lost.pdf", pages_pdf(1, "lost-too")), "FRAGILE")
+    with store.session() as db:
+        Path(store.get_item(db, a)["path"]).unlink()
+        count = db.execute("SELECT COUNT(*) FROM plans").fetchone()[0]
+    for ticked in ([], [str(t)], [str(a), str(t)]):
+        r = client.post(f"/history/{job}/open/free", data={"item": ticked}, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"].startswith("/history?note="), r.headers["location"]
+    assert store.connect().execute("SELECT COUNT(*) FROM plans").fetchone()[0] == count       # no empty plans
+    h = client.get(r.headers["location"]).text
+    assert "Nothing to open in Freeform" in h and "lost.pdf" in h
+    assert "<b>hi" not in client.get("/history?note=%3Cb%3Ehi").text                         # a note from the URL is escaped
+    assert client.post(f"/history/{job}/open/labels", follow_redirects=False).status_code == 404
+    assert client.post("/history/99999/open/free", follow_redirects=False).status_code == 404
+    assert client.post(f"/history/{job}/open/free", headers={"origin": "https://evil.example"}).status_code == 403
 
 
 def test_test_grid_prints_without_touching_the_queue_history_or_sheet(client, monkeypatch):

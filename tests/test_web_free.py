@@ -208,6 +208,27 @@ def test_stale_token_prints_nothing(client):
     assert client.get(f"/free/{pid}/preview/front.png", params={"v": stale}).status_code == 409
 
 
+def test_free_print_copies_to_cards(client):
+    from rmlabels.layout import CardParams
+    pid, dids = with_art(client, pages=2)
+    post_layout(client, pid, lay(item(dids[0]), item(dids[1], n=2)))
+    client.post(f"/free/{pid}/print", data={"side": "front", "v": v_of(client, pid)})
+    db = store.connect()
+    job, source = store.latest_job(db)["id"], plans.get(db, pid)
+    h = client.get("/history").text
+    assert "Copy to Cards" in h and "Copy to Freeform" not in h and "Open again in Labels" not in h
+    r = client.post(f"/history/{job}/copy", follow_redirects=False)
+    assert r.status_code == 303 and "note=" not in r.headers["location"]
+    new = int(re.fullmatch(r"/cards/(\d+)", r.headers["location"]).group(1))
+    plan = plans.get(db, new)
+    assert plan["mode"] == "cards" and plan["params"] == CardParams().to_dict() and plan["name"] == source["name"]
+    mine, theirs = plans.designs(db, new), plans.designs(db, pid)
+    assert [(d["name"], d["front_path"], d["front_index"], d["back_path"]) for d in mine] == [
+        (d["name"], d["front_path"], d["front_index"], None) for d in theirs]           # the same files, shared not copied
+    assert plans.get(db, pid) == source and len(theirs) == 2                           # the Freeform plan is untouched
+    assert client.get(r.headers["location"]).status_code == 200
+
+
 def test_history_names_freeform_plans(client):
     pid, (did,) = with_art(client)
     post_layout(client, pid, lay(item(did), item(did, n=2)))

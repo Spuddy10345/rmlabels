@@ -116,13 +116,14 @@ FLIP_TEXT = {
 
 
 # ── pages ─────────────────────────────────────────────────────────────────────
-def cards_page(request: Request, db, plan: dict):
+def cards_page(request: Request, db, plan: dict, note: str | None = None):
     plans.touch(db, plan["id"])  # reopening an older plan makes it the one the tab comes back to
     html = panel(request, db, plan).body.decode()
     return W.templates.TemplateResponse(request, "cards.html", {
         "plan": plan, "p": CardParams.from_dict(plan["params"]), "sizes": layout.CARD_SIZES, "accept": ACCEPT,
         "panel": html, "recent": plans.recent(db, "cards"), "cal": calibration(db),
         "chip": W.recent_job_chip(db), "shared_back": plan["params"].get("shared_back"),
+        "note": (note or "").strip()[:W.MAX_NOTE] or None,
     })
 
 
@@ -132,8 +133,8 @@ def cards(request: Request, db: sqlite3.Connection = Depends(W.get_db)):
 
 
 @router.get("/cards/{pid}", response_class=HTMLResponse)
-def cards_open(request: Request, pid: int, db: sqlite3.Connection = Depends(W.get_db)):
-    return cards_page(request, db, get_plan(db, pid, "cards"))
+def cards_open(request: Request, pid: int, note: str | None = None, db: sqlite3.Connection = Depends(W.get_db)):
+    return cards_page(request, db, get_plan(db, pid, "cards"), note)
 
 
 @router.post("/cards/new")
@@ -179,6 +180,40 @@ def read_art(f: UploadFile):
 def art_ref(name: str, data: bytes, index: int) -> dict:
     sha, path = store.save_file(name, data)
     return {"sha": sha, "path": str(path), "index": index, "name": name}
+
+
+def stored_designs(ref: dict, designs_of) -> list[tuple[str, dict, dict | None]] | None:
+    """[(name, front, back or None)] for a file already kept in FILES (ref is its {"sha", "path", "name"}), split into
+    designs the way that tab's upload does: designs_of is render.designs_in for Cards, web_free.designs_in for Freeform.
+    None if the file has gone or can't be read."""
+    if not ref.get("path"):
+        return None
+    try:
+        with W.ENGINE:
+            doc = render.open_art(ref["path"])
+            try:
+                found = designs_of(ref["name"], doc)
+            finally:
+                doc.close()
+    except (ValueError, RuntimeError, OSError):
+        return None
+    return [(label, {**ref, "index": front}, {**ref, "index": back} if back is not None else None) for label, front, back in found]
+
+
+def start_plan(db, mode: str, name: str, params: dict, found: list[tuple[str, dict, dict | None]]) -> tuple[int | None, int]:
+    """A new plan holding these designs, as (plan id, how many were left out over MAX_DESIGNS). The same page twice is
+    added once. With no designs no plan is made (id None): an empty plan would only be clutter."""
+    seen, keep = set(), []
+    for label, front, back in found:
+        if (front["sha"], front["index"]) not in seen:
+            seen.add((front["sha"], front["index"]))
+            keep.append((label, front, back))
+    if not keep:
+        return None, 0
+    pid = plans.create(db, mode, name, params)
+    for label, front, back in keep[:MAX_DESIGNS]:
+        plans.add_design(db, pid, label, front, back)
+    return pid, max(0, len(keep) - MAX_DESIGNS)
 
 
 @router.post("/cards/{pid}/upload", response_class=HTMLResponse)

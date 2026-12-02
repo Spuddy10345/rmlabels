@@ -32,7 +32,7 @@ _art: dict[tuple, bytes] = {}                       # (file, page, dpi) → PNG 
 _sizes: dict[tuple, tuple[float, float]] = {}       # (file, page) → its size in mm, so the editor can place it at natural size
 _previews: dict[tuple, bytes] = {}                  # (plan token, side, dpi) → PNG of a sheet
 KEEP_ART = 60
-MAX_NOTE = 300                                      # a note arrives in the address bar, so it is cut to this before it is shown
+MAX_NOTE = W.MAX_NOTE
 
 
 # ── state ─────────────────────────────────────────────────────────────────────
@@ -145,9 +145,16 @@ def free_archive(request: Request, pid: int, db: sqlite3.Connection = Depends(W.
 
 
 # ── artwork ───────────────────────────────────────────────────────────────────
+def designs_in(name: str, doc) -> list[tuple[str, int, None]]:
+    """(display name, page, None) for each design in a file: every page is one (Freeform has no front/back pairs:
+    an item says its side). The same shape as render.designs_in, which is the Cards tab's way of splitting a file."""
+    stem, pages = Path(name).stem, doc.page_count
+    return [(stem if pages == 1 else f"{stem} p{i + 1}", i, None) for i in range(pages)]
+
+
 @router.post("/free/{pid}/upload", response_class=HTMLResponse)
 def free_upload(request: Request, pid: int, files: list[UploadFile] = [], db: sqlite3.Connection = Depends(W.get_db)):
-    """Every page of every file becomes one design (Freeform has no front/back pairs: an item says its side)."""
+    """Every page of every file becomes one design."""
     plan = get_plan(db, pid)
     files = [f for f in files if f.filename]
     if not files:
@@ -157,12 +164,10 @@ def free_upload(request: Request, pid: int, files: list[UploadFile] = [], db: sq
         try:
             with W.ENGINE:
                 name, data, doc = P.read_art(f)
-                pages = doc.page_count
+                found = designs_in(name, doc)
                 doc.close()
             ref = P.art_ref(name, data, 0)
-            stem = Path(name).stem
-            for index in range(pages):
-                label = stem if pages == 1 else f"{stem} p{index + 1}"
+            for label, index, _ in found:
                 have = {(d["front_sha"], d["front_index"]) for d in plans.designs(db, pid)}
                 if (ref["sha"], index) in have:
                     skipped.append(f"{label} (already added)")
@@ -292,10 +297,10 @@ def free_template_apply(request: Request, tid: int, db: sqlite3.Connection = Dep
         if old is None or old in remap or old in lost:
             continue
         ref = art.get(str(old))
-        if usable_art(ref):
-            stem = Path(ref["name"]).stem
-            label = stem if ref["index"] == 0 else f"{stem} p{ref['index'] + 1}"
-            remap[old] = plans.add_design(db, pid, label, {k: ref[k] for k in ("sha", "path", "index", "name")})
+        found = P.stored_designs({k: ref[k] for k in ("sha", "path", "name")}, designs_in) if usable_art(ref) else None
+        page = next((d for d in found or () if d[1]["index"] == ref["index"]), None)   # named as its upload named it
+        if page:
+            remap[old] = plans.add_design(db, pid, page[0], page[1])
         else:
             lost[old] = ref["name"] if isinstance(ref, dict) and isinstance(ref.get("name"), str) else "unknown file"
     items = [{**i, "design": remap.get(i["design"])} for i in raw["items"]]

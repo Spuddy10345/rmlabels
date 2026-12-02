@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Cards · Labels{% endblock %}
+{% block toast %}{% if note %}{% with message = note, error = true %}{% include "_flash.html" %}{% endwith %}{% endif %}{% endblock %}
 {% block content %}
 <h1 class="sr-only">Business cards</h1>
 <div class="layout">
@@ -110,6 +111,8 @@
 {% block scripts %}
 <dialog id="zoom" aria-label="Sheet preview"><img alt=""><button type="button" class="ghost small" data-close aria-label="Close preview">✕</button></dialog>
 <script>
+  // A note (what was left out when opening a print from History) is shown once: a reload doesn't repeat it.
+  if (location.search.includes('note=')) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
   // Dropping or pasting a file anywhere on the page adds it as card artwork (only dragged *files*: text dragging keeps working).
   const form = document.getElementById('upload'), input = document.getElementById('files');
   const send = files => { if (!files.length) return; const dt = new DataTransfer();

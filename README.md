@@ -91,8 +91,11 @@ The LaunchAgent `com.finjo.rmlabels-web` runs it at http://127.0.0.1:8765.
   and shows you the new queue. Open tabs refresh themselves within about 15 seconds. Two taps
   or two devices can never print the same sheet twice.
 - **Undo** appears after removing an item or Clearing the queue. **History** shows how each print
-  went, pages through older ones, reopens the sheet PDF, puts labels back in the queue (*Print
-  again*) or forgets a print.
+  went, pages through older ones, reopens the sheet PDF or forgets a print. Tick what to take from a
+  label print, then *Open again in Labels* (back in the queue), *Open in Freeform* or *Open in Cards*
+  (a new plan holding the ticked files; text labels are left out). A Cards or Freeform print has
+  *Open the plan* and *Copy to Freeform* / *Copy to Cards*: a new plan of the other kind with the
+  same artwork (not its layout). The print and its plan stay as they were.
 - A printer line shows problems before you print, and *Print test grid* is the alignment sheet.
 - Your ink and quality choices are remembered across devices.
 - Failed requests, a lost connection or a timeout show a message at the top of the page instead of doing nothing.
