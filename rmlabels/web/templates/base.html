@@ -26,6 +26,7 @@
     <nav>
       <a href="/" class="{{ 'on' if path == '/' }}"{% if path == '/' %} aria-current="page"{% endif %}>Labels</a>
       <a href="/cards" class="{{ 'on' if path.startswith('/cards') }}"{% if path.startswith('/cards') %} aria-current="page"{% endif %}>Cards</a>
+      <a href="/free" class="{{ 'on' if path.startswith('/free') }}"{% if path.startswith('/free') %} aria-current="page"{% endif %}>Freeform</a>
       <a href="/history" class="{{ 'on' if path == '/history' }}"{% if path == '/history' %} aria-current="page"{% endif %}>History</a>
     </nav>
   </header>

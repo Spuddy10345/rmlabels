@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Freeform · Labels{% endblock %}
+{% block content %}
+<h1 class="sr-only">Freeform</h1>
+<div class="layout">
+  <section class="add">
+    <form id="upload" class="card drop" hx-post="/free/{{ plan.id }}/upload" hx-encoding="multipart/form-data" hx-target="#free-designs">
+      <input id="files" type="file" name="files" multiple accept="{{ accept }}">
+      <label for="files">
+        <b>Add artwork</b>
+        <span class="muted">Drop PDFs or pictures. Each page becomes a piece of artwork you can put anywhere on the sheet, front or back.</span>
+      </label>
+    </form>
+
+    <section id="free-designs" class="card">{% include "_free_designs.html" %}</section>
+
+    <section id="free-templates" class="card">
+      <b>Templates</b>
+      <small class="muted">Save this layout to reuse it, with its artwork or as empty boxes.</small>
+    </section>
+
+    <div class="card">
+      <div id="printer" hx-get="/printer" hx-indicator="#quiet" hx-trigger="load, every 30s [!document.hidden]">
+        <span class="muted">Checking the printer…</span></div>
+    </div>
+  </section>
+
+  <div class="main">
+    <div id="job">{% if chip %}{% with c = chip %}{% include "_job.html" %}{% endwith %}{% endif %}</div>
+
+    <div class="card">
+      <div class="row">
+        <input class="grow plan-name" type="text" name="name" value="{{ plan.name }}" maxlength="80" aria-label="Name of this plan"
+               hx-post="/free/{{ plan.id }}/rename" hx-trigger="change" hx-swap="none">
+        <form method="post" action="/free/new"><button type="submit" class="ghost small">New plan</button></form>
+        <button type="button" class="ghost small" data-arm="Tap again to put this plan away"
+                hx-post="/free/{{ plan.id }}/archive" hx-trigger="armed" hx-disabled-elt="this">Put away</button>
+      </div>
+      {% if recent|length > 1 %}
+      <details><summary class="muted">Other plans</summary>
+        <ul class="plans">{% for r in recent if r.id != plan.id %}<li><a href="/free/{{ r.id }}">{{ r.name }}</a>
+          <small class="muted">{{ 'back to do' if r.progress.get('front', 0) > r.progress.get('back', 0) else ('printed' if r.progress.get('front') else 'not printed') }}</small></li>{% endfor %}</ul>
+      </details>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <div class="row head" role="tablist" aria-label="Side of the sheet">
+        <button type="button" role="tab" id="ff-tab-front" class="ghost small" data-side="front" aria-selected="true" aria-controls="ff-editor">Front</button>
+        <button type="button" role="tab" id="ff-tab-back" class="ghost small" data-side="back" aria-selected="false" aria-controls="ff-editor">Back</button>
+      </div>
+      <div id="ff-editor" role="tabpanel" data-pid="{{ plan.id }}" data-side="front"></div>
+      <ul id="ff-warnings" class="muted">{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+    </div>
+
+    <section id="free-status" class="card actions" aria-live="polite">{% include "_free_status.html" %}</section>
+  </div>
+  <span id="quiet" hidden></span>
+</div>
+<input type="hidden" id="free-v" name="v" value="{{ token }}">
+<script type="application/json" id="free-layout">{{ layout|tojson }}</script>
+{% endblock %}
+
+{% block scripts %}
+<dialog id="zoom" aria-label="Sheet preview"><img alt=""><button type="button" class="ghost small" data-close aria-label="Close preview">✕</button></dialog>
+<script>
+  const form = document.getElementById('upload'), input = document.getElementById('files');
+  input.addEventListener('change', () => form.requestSubmit());
+  form.addEventListener('htmx:afterRequest', () => { input.value = ''; });
+</script>
+{% endblock %}

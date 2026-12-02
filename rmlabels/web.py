@@ -28,7 +28,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import core, mail, store
+from . import core, mail, plans, store
 from .config import CONFIG
 from .inputs import ACCEPT, is_supported, open_source
 
@@ -307,8 +307,12 @@ def job_context(db, job, n: int = 0) -> dict:
     plan = bool(job["plan_id"])  # a Cards/Freeform print: nothing was taken out of the queue, so there is nothing to put back
     if plan and state in ("failed", "cancelled"):
         detail = "Nothing is used up. Print it again from the plan."
+    unit = "label"
+    if plan:
+        owner = plans.get(db, job["plan_id"])
+        unit = "item" if owner and owner["mode"] == "free" else "card"
     return {"id": job["id"], "state": state, "headline": headline, "detail": detail, "problem": problem,
-            "labels": job["labels"], "unit": "card" if plan else "label", "when": friendly(job["printed_at"]), "poll": poll, "next": n + 1,
+            "labels": job["labels"], "unit": unit, "when": friendly(job["printed_at"]), "poll": poll, "next": n + 1,
             "undo": state in ("failed", "cancelled") and not plan, "n_items": len(store.job_items(db, job["id"]))}
 
 
@@ -740,7 +744,8 @@ def manifest():
                   {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"}],
     }, media_type="application/manifest+json")
 
-# The Cards and Freeform tabs live in web_plan.py. Imported last because it uses the names defined above.
-from . import web_plan  # noqa: E402
+# The Cards tab lives in web_plan.py and Freeform in web_free.py. Imported last because they use the names defined above.
+from . import web_free, web_plan  # noqa: E402
 
 app.include_router(web_plan.router)
+app.include_router(web_free.router)

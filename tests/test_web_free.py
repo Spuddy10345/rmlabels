@@ -1,0 +1,247 @@
+import json
+import re
+
+import pymupdf
+import pytest
+from fastapi.testclient import TestClient
+
+from rmlabels import core, plans, store, web
+from rmlabels.core import MM
+from rmlabels.layout import FreeLayout
+
+
+def art_pdf(pages=1, w=60, h=40) -> bytes:
+    """A PDF with `pages` solid-colour pages of w × h mm."""
+    doc = pymupdf.open()
+    for n in range(pages):
+        page = doc.new_page(width=w * MM, height=h * MM)
+        page.draw_rect(page.rect, color=None, fill=((n * 0.3) % 1, 0.4, 0.8))
+    return doc.tobytes()
+
+
+@pytest.fixture
+def client(monkeypatch):
+    with store.session() as db:
+        for table in ("plans", "plan_designs", "templates", "jobs"):
+            db.execute(f"DELETE FROM {table}")
+        db.commit()
+    printed = []
+    monkeypatch.setattr(core, "print_sheet", lambda dest, **kw: printed.append((dest, kw)) or 654)
+    monkeypatch.setattr(core, "job_status", lambda job_id: ("printing", ""))
+    c = TestClient(web.app)
+    c.printed = printed
+    return c
+
+
+def open_plan(client) -> int:
+    return int(re.search(r"/free/(\d+)/upload", client.get("/free").text).group(1))
+
+
+def upload(client, pid, name="logo.pdf", data=None):
+    return client.post(f"/free/{pid}/upload", files=[("files", (name, data or art_pdf(), "application/pdf"))])
+
+
+def with_art(client, pages=1) -> tuple[int, list[int]]:
+    pid = open_plan(client)
+    upload(client, pid, data=art_pdf(pages))
+    return pid, [d["id"] for d in plans.designs(store.connect(), pid)]
+
+
+def item(did, side="front", n=1, **kw) -> dict:
+    return {"id": f"i{n}", "design": did, "side": side, "x": 20, "y": 20 + n, "w": 60, "h": 40, "rot": 0,
+            "crop": {"l": 0, "t": 0, "r": 0, "b": 0}, "border": {"w": 0, "color": "#000000"}, "z": n, **kw}
+
+
+def lay(*items) -> dict:
+    return {**FreeLayout.default().to_dict(), "items": list(items)}
+
+
+def post_layout(client, pid, body, **headers):
+    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+    return client.post(f"/free/{pid}/layout", content=raw, headers={"content-type": "application/json", **headers})
+
+
+def v_of(client, pid) -> str:
+    return re.search(r'id="free-v" name="v" value="(\w+)"', client.get(f"/free/{pid}").text).group(1)
+
+
+def params(pid) -> dict:
+    return plans.get(store.connect(), pid)["params"]
+
+
+def test_tab_opens_on_a_saved_plan(client):
+    r = client.get("/free")
+    assert r.status_code == 200 and 'aria-current="page">Freeform' in r.text
+    assert r.text.count('id="free-v"') == 1 and r.text.count('id="toast"') == 1 and r.text.count('id="job"') == 1
+    pid = int(re.search(r'hx-post="/free/(\d+)/upload"', r.text).group(1))
+    assert params(pid) == FreeLayout.default().to_dict()
+    assert open_plan(client) == pid                                   # the tab comes back to the same plan
+    assert 'aria-current="page">Freeform' not in client.get("/cards").text
+    assert client.get("/free/99999").status_code == 404
+
+
+def test_upload_makes_one_design_per_page(client):
+    pid = open_plan(client)
+    data = art_pdf(3)
+    r = upload(client, pid, "sheet.pdf", data)
+    assert r.status_code == 200 and "sheet p1" in r.text and "sheet p3" in r.text
+    ds = plans.designs(store.connect(), pid)
+    assert [d["front_index"] for d in ds] == [0, 1, 2] and all(d["back_path"] is None for d in ds)
+    assert re.search(rf'data-design="{ds[0]["id"]}"[^>]*data-w="60(\.0+)?"[^>]*data-h="40(\.0+)?"', r.text)
+    r = upload(client, pid, "sheet.pdf", data)
+    assert "already added" in r.text and len(plans.designs(store.connect(), pid)) == 3
+    assert 'id="free-v"' in r.text                                    # the token moves with the artwork
+
+    png = client.get(f"/free/{pid}/art/{ds[0]['id']}.png", params={"dpi": 30})
+    assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
+    assert pymupdf.Pixmap(png.content).width == round(60 / 25.4 * 30)     # the whole page, uncropped
+    assert client.get(f"/free/{pid}/art/{ds[0]['id']}.png", params={"dpi": 9999}).status_code == 200
+    other = int(re.search(r"/free/(\d+)", client.post("/free/new", follow_redirects=False).headers["location"]).group(1))
+    assert client.get(f"/free/{other}/art/{ds[0]['id']}.png").status_code == 404    # not that plan's artwork
+
+    assert "a PDF or image" in upload(client, pid, "notes.txt", b"hi").text
+    assert "Choose a file first" in client.post(f"/free/{pid}/upload").text
+
+
+def test_layout_round_trips_and_returns_a_token(client):
+    pid, (did,) = with_art(client)
+    sent = lay(item(did, rot=30, crop={"l": 0.2, "t": 0, "r": 0, "b": 0}), item(None, n=2), item(did, "back", 3, x=1))
+    r = post_layout(client, pid, sent)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["token"] == v_of(client, pid)
+    assert "1 empty box(es) won't print." in body["warnings"] and any("cut off" in w for w in body["warnings"])
+    assert params(pid) == FreeLayout.from_dict(sent).to_dict()
+    page = client.get(f"/free/{pid}").text
+    assert json.loads(re.search(r'<script type="application/json" id="free-layout">(.*?)</script>', page, re.S).group(1)) == params(pid)
+
+
+def test_layout_rejects_bad_input(client):
+    pid, (did,) = with_art(client)
+    assert post_layout(client, pid, lay(item(did))).status_code == 200
+    before = params(pid)
+    nan = lay(item(did))
+    nan["items"][0]["x"] = float("nan")
+    bad = {
+        "foreign design": lay(item(did + 999)),
+        "NaN": json.dumps(nan).encode(),
+        "201 items": lay(*(item(did, n=n) for n in range(201))),
+        "not JSON": b"{nope",
+        "not an object": [],
+        "not UTF-8": b'{"v": 1, "\xff": 2}',
+        "a 5000-digit number": b'{"v": ' + b"9" * 5000 + b"}",
+        "deep nesting": b"[" * 200_000,
+    }
+    for why, body in bad.items():
+        r = post_layout(client, pid, body)
+        assert r.status_code == 422 and r.json()["error"], why
+    assert "isn't in this plan" in post_layout(client, pid, bad["foreign design"]).json()["error"]
+    assert post_layout(client, pid, b"{nope").json()["error"] == "That layout isn't valid JSON."
+    r = post_layout(client, pid, b" " * (300 * 1024))
+    assert r.status_code == 413 and r.json() == {"error": "That layout is too big."}
+    assert client.get(f"/free/{pid}/layout").status_code == 405
+    assert post_layout(client, pid, lay(), origin="https://evil.example").status_code == 403
+    assert params(pid) == before                                      # none of that was stored
+    assert post_layout(client, 99999, lay()).status_code == 404
+
+
+def test_removing_artwork_leaves_placeholders(client):
+    pid, (a, b) = with_art(client, pages=2)
+    post_layout(client, pid, lay(item(a), item(b, n=2), item(a, "back", 3)))
+    r = client.post(f"/free/{pid}/designs/{a}/remove")
+    assert r.status_code == 200 and plans.get_design(store.connect(), a) is None
+    stored = params(pid)
+    assert [i["design"] for i in stored["items"]] == [None, b, None]      # the boxes stay where they were, emptied
+    assert stored["items"][0]["x"] == 20
+    event = json.loads(r.headers["hx-trigger"])["free-layout"]
+    assert event["layout"] == stored and event["token"] == v_of(client, pid)
+    assert client.post(f"/free/{pid}/designs/{a}/remove").status_code == 404
+
+
+def test_print_front_then_back(client):
+    pid, (did,) = with_art(client)
+    post_layout(client, pid, lay(item(did), item(did, "back", 2)))
+    r = client.post(f"/free/{pid}/print", data={"side": "back", "v": v_of(client, pid)})
+    assert "Print the front first" in r.text and client.printed == []
+
+    r = client.post(f"/free/{pid}/print", data={"side": "front", "v": v_of(client, pid)})
+    assert r.status_code == 200 and "Front sent to the printer" in r.text
+    assert "Turn the sheet over like a page of a book" in r.text and "1 item" in r.text
+    (dest, kw), = client.printed
+    assert kw == {"mono": False, "profile": "matte"} and dest.name.startswith(f"rm-free-{pid}-front-") and dest.exists()
+    assert "rmlabels-plan" in pymupdf.open(dest).metadata["keywords"]
+    job = store.latest_job(store.connect())
+    assert (job["plan_id"], job["side"], job["labels"], job["cups_job"]) == (pid, "front", 1, 654)
+    assert plans.get(store.connect(), pid)["progress"] == {"front": 1}
+    assert f'id="free-v" name="v" value="{v_of(client, pid)}"' in r.text     # the reply carries the new token
+
+    r = client.post(f"/free/{pid}/print", data={"side": "back", "v": v_of(client, pid)})
+    assert r.status_code == 200 and "Back sent to the printer" in r.text
+    assert client.printed[1][0].name.startswith(f"rm-free-{pid}-back-")
+    assert plans.get(store.connect(), pid)["progress"] == {"front": 1, "back": 1}
+
+
+def test_print_refuses_an_empty_side_and_render_warnings(client):
+    pid, (did,) = with_art(client)
+    post_layout(client, pid, lay(item(did), item(None, "back", 2)))
+    r = client.post(f"/free/{pid}/print", data={"side": "front", "v": v_of(client, pid)})
+    assert r.status_code == 200
+    r = client.post(f"/free/{pid}/print", data={"side": "back", "v": v_of(client, pid)})
+    assert "Nothing to print on the back" in r.text and len(client.printed) == 1
+    with store.session() as db:
+        db.execute("UPDATE plan_designs SET front_path = '/nowhere/gone.pdf'")
+        db.commit()
+    r = client.post(f"/free/{pid}/print", data={"side": "front", "v": v_of(client, pid)})
+    assert "Nothing was printed" in r.text and "the file is missing" in r.text and len(client.printed) == 1
+    assert client.post(f"/free/{pid}/print", data={"side": "up"}).status_code == 404
+
+
+def test_stale_token_prints_nothing(client):
+    pid, (did,) = with_art(client)
+    post_layout(client, pid, lay(item(did)))
+    stale = v_of(client, pid)
+    post_layout(client, pid, lay(item(did, x=30)))
+    r = client.post(f"/free/{pid}/print", data={"side": "front", "v": stale})
+    assert r.status_code == 409 and "This layout changed since you looked, so nothing was printed" in r.text
+    assert client.printed == [] and store.latest_job(store.connect()) is None
+    assert 'id="free-v"' not in r.text            # the editor's token isn't swapped for the stored layout's
+    assert client.get(f"/free/{pid}/preview/front.png", params={"v": stale}).status_code == 409
+
+
+def test_history_names_freeform_plans(client):
+    pid, (did,) = with_art(client)
+    post_layout(client, pid, lay(item(did), item(did, n=2)))
+    client.post(f"/free/{pid}/print", data={"side": "front", "v": v_of(client, pid)})
+    h = client.get("/history").text
+    assert "Freeform:" in h and f'href="/free/{pid}"' in h and "2 items · front" in h
+    assert "/cards/" not in h and "Cards:" not in h
+
+
+def test_preview_png_and_sheet_pdf(client):
+    pid, (did,) = with_art(client)
+    post_layout(client, pid, lay(item(did)))
+    v = v_of(client, pid)
+    r = client.get(f"/free/{pid}/preview/front.png", params={"v": v, "dpi": 40})
+    assert r.status_code == 200 and r.content[:4] == b"\x89PNG"
+    assert client.get(f"/free/{pid}/preview/back.png", params={"v": v}).status_code == 404    # nothing on the back
+    assert client.get(f"/free/{pid}/preview/sideways.png").status_code == 404
+    r = client.get(f"/free/{pid}/sheet.pdf", params={"side": "front"})
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
+    pdf = pymupdf.open(stream=r.content)
+    assert len(pdf) == 1 and abs(pdf[0].rect.width - 595) < 2
+    assert client.get(f"/free/{pid}/sheet.pdf", params={"side": "back"}).status_code == 404
+
+
+def test_new_rename_and_put_away(client):
+    pid = open_plan(client)
+    r = client.post("/free/new", follow_redirects=False)
+    new = int(r.headers["location"].rsplit("/", 1)[1])
+    assert r.status_code == 303 and new != pid and plans.get(store.connect(), new)["mode"] == "free"
+    assert f"/free/{pid}" in client.get(f"/free/{new}").text          # listed under Other plans
+    assert client.post(f"/free/{new}/rename", data={"name": " Stickers "}).status_code == 204
+    assert plans.get(store.connect(), new)["name"] == "Stickers"
+    r = client.post(f"/free/{new}/archive", headers={"hx-request": "true"})
+    assert r.status_code == 204 and r.headers["hx-redirect"] == "/free"
+    assert client.get(f"/free/{new}").status_code == 404
+    cards = plans.create(store.connect(), "cards", "Cards", {})
+    assert client.get(f"/free/{cards}").status_code == 404            # a Cards plan isn't a Freeform one

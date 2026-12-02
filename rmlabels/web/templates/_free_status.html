@@ -1,0 +1,26 @@
+{% if oob %}{% if message %}<div id="toast" aria-live="polite" hx-swap-oob="true">{% include "_flash.html" %}</div>{% endif %}
+{% if chip %}<div id="job" hx-swap-oob="true">{% with c = chip %}{% include "_job.html" %}{% endwith %}</div>{% endif %}
+{% if send_token %}<input type="hidden" id="free-v" name="v" value="{{ token }}" hx-swap-oob="true">{% endif %}{% endif %}
+{% set front = plan.progress.get('front', 0) %}{% set back = plan.progress.get('back', 0) %}
+{% if stage == 'flip' and n_back %}
+<div class="banner" role="status">
+  <b>Now turn the {{ 'sheet' if front - back == 1 else 'sheets' }} over.</b> {{ flip_text }}
+  {% if front - back > 1 %}<br>{{ front - back }} backs still to print.{% endif %}
+</div>
+{% elif stage == 'done' %}
+<div class="banner good" role="status"><b>Both sides are printed.</b> To print another, start with the front again.</div>
+{% endif %}
+<div class="summary">
+  {% if front %}<span class="muted">Printed: {{ front }} front{{ 's' if front != 1 }}{% if back %}, {{ back }} back{{ 's' if back != 1 }}{% endif %}.</span>{% endif %}
+  <span class="muted">Epson Matte, high quality, colour.</span>
+</div>
+<div class="row">
+  <a class="button ghost" href="/free/{{ plan.id }}/sheet.pdf?side=front" target="_blank">Front PDF</a>
+  <a class="button ghost" href="/free/{{ plan.id }}/sheet.pdf?side=back" target="_blank">Back PDF</a>
+  <button type="button" class="{{ 'ghost' if stage == 'flip' and n_back else 'primary' }} grow" data-arm="Tap again to print the front"
+          hx-post="/free/{{ plan.id }}/print" hx-vals='{"side": "front"}' hx-include="#free-v" hx-trigger="armed"
+          hx-target="#free-status" hx-disabled-elt="this">Print front</button>
+  <button type="button" class="{{ 'primary' if stage == 'flip' and n_back else 'ghost' }} grow" data-arm="Tap again to print the back. Is the sheet turned over?"
+          hx-post="/free/{{ plan.id }}/print" hx-vals='{"side": "back"}' hx-include="#free-v" hx-trigger="armed"
+          hx-target="#free-status" hx-disabled-elt="this">Print back</button>
+</div>

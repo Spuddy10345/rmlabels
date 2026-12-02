@@ -10,14 +10,14 @@
       <b class="grow">{{ when }}</b>
       <span class="badge {{ 'bad' if state in ('Failed', 'Cancelled', 'Needs attention') }}">{{ state }}</span>
       {% if job.plan_id %}
-      {% set plan = plan_names.get(job.plan_id) %}
-      <span class="muted">{{ job.labels }} card{{ 's' if job.labels != 1 }} · {{ job.side or 'sheet' }}</span>
+      {% set plan = plan_names.get(job.plan_id) %}{% set mode = 'free' if plan and plan[1] == 'free' else 'cards' %}
+      <span class="muted">{{ job.labels }} {{ 'item' if mode == 'free' else 'card' }}{{ 's' if job.labels != 1 }} · {{ job.side or 'sheet' }}</span>
       {% else %}
       <span class="muted">{{ job.labels }} label{{ 's' if job.labels != 1 }} · {{ job.sheets }} sheet{{ 's' if job.sheets != 1 }} · from {{ job.start }}{{ ' · black' if job.mono }}</span>
       {% endif %}
     </div>
     {% if job.plan_id %}
-    <p class="muted plan-line">{{ 'Cards' }}: {% if plan %}<a href="/cards/{{ job.plan_id }}">{{ plan[0] }}</a>{% else %}a plan that has since been put away{% endif %}</p>
+    <p class="muted plan-line">{{ 'Freeform' if mode == 'free' else 'Cards' }}: {% if plan %}<a href="/{{ mode }}/{{ job.plan_id }}">{{ plan[0] }}</a>{% else %}a plan that has since been put away{% endif %}</p>
     {% endif %}
     <ul class="queue">
       {% for it in items %}
@@ -36,7 +36,7 @@
               hx-post="/history/{{ job.id }}/delete" hx-trigger="armed" hx-target="closest form" hx-swap="outerHTML"
               title="Removes it from this list only; the sheet PDF stays in your sheets folder">Forget</button>
       {% if job.plan_id %}
-      {% if plan %}<a class="button grow" href="/cards/{{ job.plan_id }}">Open the plan</a>{% endif %}
+      {% if plan %}<a class="button grow" href="/{{ mode }}/{{ job.plan_id }}">Open the plan</a>{% endif %}
       {% else %}
       <button type="submit" class="grow" title="Adds the ticked labels back to the queue. Nothing prints until you press Print.">Print again</button>
       {% endif %}
