@@ -26,7 +26,7 @@ log = logging.getLogger("rmlabels.web")
 router = APIRouter()
 MAX_DESIGNS = 40          # per plan; a sheet only holds a few dozen cards anyway
 MAX_PAGES = 40            # per uploaded file
-_thumbs: dict[tuple, bytes] = {}      # (file, page) → PNG of the artwork, for the designs list
+_thumbs: dict[tuple, bytes] = {}      # (file, page, dpi) → PNG of the artwork, for the designs list
 _previews: dict[tuple, bytes] = {}    # (plan token, side, dpi) → PNG of a sheet
 KEEP = 24
 
@@ -312,18 +312,26 @@ def design_thumb(pid: int, did: int, side: str, db: sqlite3.Connection = Depends
     if not found:
         raise HTTPError(404)
     path, index, _ = found
-    key = (path, index)
+    return Response(page_png(_thumbs, path, index, 40, 200), media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+def page_png(cache: dict, path: str, index: int, dpi: int, keep: int) -> bytes:
+    """One artwork page as a PNG, kept in `cache` (at most `keep` of them). 404 if the page can't be read."""
+    key = (path, index, dpi)
     with W.ENGINE:
-        if key not in _thumbs:
+        if key not in cache:
+            doc = None
             try:
                 doc = render.open_art(path)
-                _thumbs[key] = doc[index].get_pixmap(dpi=40).tobytes("png")
-                doc.close()
+                cache[key] = doc[index].get_pixmap(dpi=dpi).tobytes("png")
             except (ValueError, RuntimeError, OSError, IndexError):
                 raise HTTPError(404) from None
-            while len(_thumbs) > 200:
-                del _thumbs[next(iter(_thumbs))]
-    return Response(_thumbs[key], media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+            finally:
+                if doc is not None:
+                    doc.close()
+            while len(cache) > keep:
+                del cache[next(iter(cache))]
+        return cache[key]
 
 
 # ── settings ──────────────────────────────────────────────────────────────────
@@ -401,15 +409,56 @@ def cards_pdf(pid: int, side: str = "front", db: sqlite3.Connection = Depends(W.
     return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="rm-cards-{side}.pdf"'})
 
 
-def sent(db, plan: dict, st, side: str, dest, cups_job):
+def sent(db, pid: int, side: str, dest, n_labels: int, cups_job):
     """Record a print that CUPS accepted. Returns the status chip, or None if that can't be read."""
-    job_id = store.record_job(db, [], dest, 1, len(st.g.slots), 1, False, cups_job=cups_job, plan_id=plan["id"], side=side, sheet_no=1)
-    plans.bump_progress(db, plan["id"], side)
+    job_id = store.record_job(db, [], dest, 1, n_labels, 1, False, cups_job=cups_job, plan_id=pid, side=side, sheet_no=1)
+    plans.bump_progress(db, pid, side)
     try:
         return W.job_context(db, store.get_job(db, job_id))
     except Exception:
         log.exception("couldn't read the status of CUPS job %s", cups_job)
         return None
+
+
+class PrintRefused(Exception):
+    """Why a plan sheet wasn't printed (or was, but couldn't be recorded), and the status to answer with.
+    `sent` means CUPS has the sheet, so the plan may have changed: reply with a fresh copy of it."""
+
+    def __init__(self, message: str, status: int = 200, sent: bool = False):
+        super().__init__(message)
+        self.message, self.status, self.sent = message, status, sent
+
+
+def print_plan_sheet(db, plan: dict, side: str, prefix: str, build, n_labels: int) -> dict | None:
+    """Draw, save, print and record one side of a plan: the part Cards and Freeform share. Call with PRINT_LOCK
+    held, after the tab's own checks. `build()` returns (document, warnings) and is called with ENGINE held; the
+    sheet is saved as {prefix}-{plan id}-{side}-{time}.pdf. CUPS is asked outside ENGINE. Returns the status chip
+    (or None); raises PrintRefused with the message for the tab's reply."""
+    with W.ENGINE:
+        doc, warnings = build()
+        if warnings:
+            doc.close()
+            raise PrintRefused("Nothing was printed: " + "; ".join(warnings))
+        dest = CONFIG["out_dir"] / f"{prefix}-{plan['id']}-{side}-{dt.datetime.now():%Y%m%d-%H%M%S}.pdf"
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            render.save_plan_sheet(doc, dest)
+        except OSError as e:
+            raise PrintRefused(f"Couldn't save the sheet, so nothing was printed: {e}", 502) from None
+        finally:
+            doc.close()
+    try:
+        cups_job = core.print_sheet(dest, mono=False, profile="matte")
+    except Exception as e:
+        raise PrintRefused(f"Printing failed: {e}", 502) from None
+    try:
+        if side == "front" and stage(plan["progress"]) == "done":
+            plans.reset_progress(db, plan["id"])  # a finished batch is behind us: this front starts a new one
+        return sent(db, plan["id"], side, dest, n_labels, cups_job)
+    except Exception as e:
+        log.exception("sent to CUPS (job %s) but couldn't record it", cups_job)
+        raise PrintRefused(f"It was sent to the printer, but I couldn't save that ({e}). "
+                           "Check the printer before printing this side again.", 500, sent=True) from None
 
 
 @router.post("/cards/{pid}/print", response_class=HTMLResponse)
@@ -425,31 +474,10 @@ def cards_print(request: Request, pid: int, side: str = Form("front"), v: str | 
             return panel(request, db, plan, st.problem or "Add some artwork first.", True)
         if side == "back" and not plan["progress"].get("front"):
             return panel(request, db, plan, "Print the front first, so you know which way round the sheet goes back in.", True)
-        with W.ENGINE:
-            doc, warnings = build_sheet(st, side)
-            if warnings:
-                doc.close()
-                return panel(request, db, plan, "Nothing was printed: " + "; ".join(warnings), True)
-            dest = CONFIG["out_dir"] / f"rm-cards-{pid}-{side}-{dt.datetime.now():%Y%m%d-%H%M%S}.pdf"
-            try:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                render.save_plan_sheet(doc, dest)
-            except OSError as e:
-                return panel(request, db, plan, f"Couldn't save the sheet, so nothing was printed: {e}", True, 502)
-            finally:
-                doc.close()
         try:
-            cups_job = core.print_sheet(dest, mono=False, profile="matte")
-        except Exception as e:
-            return panel(request, db, plan, f"Printing failed: {e}", True, 502)
-        try:
-            if side == "front" and stage(plan["progress"]) == "done":
-                plans.reset_progress(db, pid)  # a finished batch is behind us: this front starts a new one
-            chip = sent(db, plan, st, side, dest, cups_job)
-        except Exception as e:
-            log.exception("sent to CUPS (job %s) but couldn't record it", cups_job)
-            return panel(request, db, plans.get(db, pid), f"It was sent to the printer, but I couldn't save that ({e}). "
-                         "Check the printer before printing this side again.", True, 500)
+            chip = print_plan_sheet(db, plan, side, "rm-cards", lambda: build_sheet(st, side), len(st.g.slots))
+        except PrintRefused as e:
+            return panel(request, db, plans.get(db, pid) if e.sent else plan, e.message, True, e.status)
     plan = plans.get(db, pid)
     msg = (f"Front sent to the printer. Now turn the sheet over, then press Print back." if side == "front"
            else "Back sent to the printer. Cut along the red lines and you're done.")

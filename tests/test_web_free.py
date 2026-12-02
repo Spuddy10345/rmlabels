@@ -245,3 +245,18 @@ def test_new_rename_and_put_away(client):
     assert client.get(f"/free/{new}").status_code == 404
     cards = plans.create(store.connect(), "cards", "Cards", {})
     assert client.get(f"/free/{cards}").status_code == 404            # a Cards plan isn't a Freeform one
+
+
+def test_print_failures_are_reported_and_not_counted(client, monkeypatch):
+    pid, (did,) = with_art(client)
+    post_layout(client, pid, lay(item(did)))
+    with monkeypatch.context() as m:
+        m.setattr(core, "print_sheet", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("printer on fire")))
+        r = client.post(f"/free/{pid}/print", data={"side": "front", "v": v_of(client, pid)})
+    assert r.status_code == 502 and "Printing failed: printer on fire" in r.text
+    assert plans.get(store.connect(), pid)["progress"] == {} and store.latest_job(store.connect()) is None
+
+    monkeypatch.setattr(store, "record_job", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disk full")))
+    r = client.post(f"/free/{pid}/print", data={"side": "front", "v": v_of(client, pid)})
+    assert r.status_code == 500 and "It was sent to the printer, but I couldn&#39;t save that (disk full)" in r.text
+    assert len(client.printed) == 1                                   # it did go to CUPS

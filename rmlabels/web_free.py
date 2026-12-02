@@ -19,8 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as HTTPError
 
-from . import core, plans, render, store, web as W, web_plan as P
-from .config import CONFIG
+from . import plans, render, web as W, web_plan as P
 from .core import MM
 from .inputs import ACCEPT
 from .layout import MAX_LAYOUT_BYTES, FreeLayout, PlanError, free_warnings
@@ -198,19 +197,8 @@ def free_art(pid: int, did: int, dpi: int = 100, db: sqlite3.Connection = Depend
     """The whole art page (the editor does the cropping), for placing on the editor's sheet."""
     get_plan(db, pid)
     d = P.get_design(db, pid, did)
-    dpi = max(30, min(150, dpi))
-    key = (d["front_path"], d["front_index"], dpi)
-    with W.ENGINE:
-        if key not in _art:
-            try:
-                doc = render.open_art(d["front_path"])
-                _art[key] = doc[d["front_index"]].get_pixmap(dpi=dpi).tobytes("png")
-                doc.close()
-            except (ValueError, RuntimeError, OSError, IndexError):
-                raise HTTPError(404) from None
-            while len(_art) > KEEP_ART:
-                del _art[next(iter(_art))]
-    return Response(_art[key], media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+    png = P.page_png(_art, d["front_path"], d["front_index"], max(30, min(150, dpi)), KEEP_ART)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 # ── the layout ────────────────────────────────────────────────────────────────
@@ -278,17 +266,6 @@ def free_pdf(pid: int, side: str = "front", db: sqlite3.Connection = Depends(W.g
     return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="rm-free-{side}.pdf"'})
 
 
-def sent(db, pid: int, side: str, dest, n_items: int, cups_job):
-    """Record a print that CUPS accepted. Returns the status chip, or None if that can't be read."""
-    job_id = store.record_job(db, [], dest, 1, n_items, 1, False, cups_job=cups_job, plan_id=pid, side=side, sheet_no=1)
-    plans.bump_progress(db, pid, side)
-    try:
-        return W.job_context(db, store.get_job(db, job_id))
-    except Exception:
-        log.exception("couldn't read the status of CUPS job %s", cups_job)
-        return None
-
-
 @router.post("/free/{pid}/print", response_class=HTMLResponse)
 def free_print(request: Request, pid: int, side: str = Form("front"), v: str | None = Form(None),
                db: sqlite3.Connection = Depends(W.get_db)):
@@ -304,31 +281,10 @@ def free_print(request: Request, pid: int, side: str = Form("front"), v: str | N
             return status(request, db, plan, f"Nothing to print on the {side}: put some artwork on it first.", True)
         if side == "back" and printable(st.lay, "front") and not plan["progress"].get("front"):
             return status(request, db, plan, "Print the front first, so you know which way round the sheet goes back in.", True)
-        with W.ENGINE:
-            doc, warnings = render.free_sheet(st.lay, st.by_id, side, st.nudge)
-            if warnings:
-                doc.close()
-                return status(request, db, plan, "Nothing was printed: " + "; ".join(warnings), True)
-            dest = CONFIG["out_dir"] / f"rm-free-{pid}-{side}-{dt.datetime.now():%Y%m%d-%H%M%S}.pdf"
-            try:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                render.save_plan_sheet(doc, dest)
-            except OSError as e:
-                return status(request, db, plan, f"Couldn't save the sheet, so nothing was printed: {e}", True, 502)
-            finally:
-                doc.close()
         try:
-            cups_job = core.print_sheet(dest, mono=False, profile="matte")
-        except Exception as e:
-            return status(request, db, plan, f"Printing failed: {e}", True, 502)
-        try:
-            if side == "front" and P.stage(plan["progress"]) == "done":
-                plans.reset_progress(db, pid)  # a finished batch is behind us: this front starts a new one
-            chip = sent(db, pid, side, dest, n_items, cups_job)
-        except Exception as e:
-            log.exception("sent to CUPS (job %s) but couldn't record it", cups_job)
-            return status(request, db, plans.get(db, pid), f"It was sent to the printer, but I couldn't save that ({e}). "
-                          "Check the printer before printing this side again.", True, 500)
+            chip = P.print_plan_sheet(db, plan, side, "rm-free", lambda: render.free_sheet(st.lay, st.by_id, side, st.nudge), n_items)
+        except P.PrintRefused as e:
+            return status(request, db, plans.get(db, pid) if e.sent else plan, e.message, True, e.status)
     if side == "back":
         msg = "Back sent to the printer."
     elif printable(st.lay, "back"):
