@@ -133,7 +133,8 @@ Labels and Cards (*New plan*, *Put away*, *Other plans*), and saves as you edit.
 
 1. **Add artwork.** Drop or paste PDFs and pictures anywhere on the page, or use *Add artwork*. Every page is its own
    piece of artwork (up to 40 per plan). Tap one in the list to put it on the side you're editing: it goes in at its
-   natural size, shrunk only if it won't fit inside the margins. With an item selected, tapping artwork fills or
+   natural size, shrunk only if it won't fit inside the margins, in the first free spot from the top-left (beside
+   what is already there, not on top of it; only a full side stacks it in the middle). With an item selected, tapping artwork fills or
    swaps that box instead. The box takes the artwork's shape so all of it shows: bigger artwork is shrunk to fit,
    smaller stays its size unless *Enlarge smaller artwork to fill the box* is on. Removing artwork leaves its boxes
    on the sheet as empty boxes.
@@ -143,7 +144,8 @@ Labels and Cards (*New plan*, *Put away*, *Other plans*), and saves as you edit.
    touch screen, pinch to resize and twist to turn. The side panel has exact values: x, y, width, height, turn
    (with 90° buttons), crop left / right / top / bottom in %, outline width and colour, *Send back*, *Bring
    forward*, *Duplicate* and *Remove* (two taps). Arrow keys nudge 0.1 mm (Shift: 1 mm), ⌘D duplicates, Delete
-   removes, Esc deselects, ⌘Z / ⇧⌘Z undo and redo (also *Undo* and *Redo*). *−*, *Fit* and *+* zoom the editor.
+   removes, Esc deselects (these keys act only while the editor has the focus, never while typing in a field),
+   ⌘Z / ⇧⌘Z undo and redo (also *Undo* and *Redo*). *−*, *Fit* and *+* zoom the editor.
 3. **Margins, snapping and cut marks.** Under *Sheet*: four margins (3–50 mm, blue on the editor), a grid to snap to
    (off, 0.5, 1, 5 or 10 mm) and *Cut marks on the front*, which put small ticks at the corners of every item, ready
    for a guillotine. The red line is 3 mm in from the paper's edge: the printer can't print outside it, so
@@ -156,9 +158,14 @@ Labels and Cards (*New plan*, *Put away*, *Other plans*), and saves as you edit.
    is printed as drawn, with no mirroring to work out. *Print front* then *Print back* are two taps each; after the
    front, the page tells you how to turn the sheet over. The back won't print until the front has been. *Front PDF*
    and *Back PDF* open either side without printing.
-5. **If the back is off.** Freeform uses the same back alignment as the Cards tab. Print its *Front test* and
-   *Back test* and enter the offset there; it then applies to Freeform backs too.
-6. **Templates.** Under *Templates*, *Save* the layout as *With artwork* or *Empty boxes only* (the positions,
+5. **If the back is off.** Freeform has no alignment tests of its own: it uses the Cards tab's *Back alignment*
+   (the offsets are shared). Open any Cards plan, print its *Front test* and *Back test* on plain paper, and enter
+   the offset under *Back alignment* there; it then applies to Freeform backs too.
+6. **Two tabs or devices.** The layout saves as you edit. If it was changed somewhere else since this page loaded
+   (your phone, another tab), this page stops saving and says so, with *Reload* to see the newer layout: it never
+   overwrites the other one's work. Coming back to a page with nothing unsaved reloads it by itself if the plan
+   changed meanwhile.
+7. **Templates.** Under *Templates*, *Save* the layout as *With artwork* or *Empty boxes only* (the positions,
    sizes, turns and outlines, ready to fill with new artwork). *Use* starts a new plan from it and leaves the
    current one alone. If a saved piece of artwork's file has gone, its box comes back empty and the page says so.
 

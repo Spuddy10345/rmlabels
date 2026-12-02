@@ -800,8 +800,8 @@ def history_open(request: Request, job_id: int, mode: str, item: list[str] = For
 @app.post("/history/{job_id}/copy")
 def history_copy(request: Request, job_id: int, db: sqlite3.Connection = Depends(get_db)):
     """Copy a Cards print's plan to a new Freeform plan, or a Freeform one's to Cards: its artwork as it is now (the files
-    are shared, not copied). Not its layout, which means something different in the other tab. A card's back becomes
-    a piece of artwork of its own in Freeform. The source plan is unchanged."""
+    are shared, not copied). Not its layout, which means something different in the other tab. A card's back, and the
+    plan's shared back, become pieces of artwork of their own in Freeform. The source plan is unchanged."""
     job = store.get_job(db, job_id)
     plan = plans.get(db, job["plan_id"]) if job and job["plan_id"] else None
     if not plan:
@@ -816,6 +816,14 @@ def history_copy(request: Request, job_id: int, db: sqlite3.Connection = Depends
                 found.append((label, ref, None))
             else:
                 missing.append(label)
+    shared = plan["params"].get("shared_back") if mode == "free" else None
+    if isinstance(shared, dict) and shared.get("path"):    # a Cards plan's one back for every card: artwork of its own too
+        label = f"{Path(shared.get('name') or 'back').stem} (shared back)"
+        ref = {"sha": shared.get("sha"), "path": shared["path"], "index": shared.get("index", 0), "name": shared.get("name") or label}
+        if Path(ref["path"]).exists():
+            found.append((label, ref, None))
+        else:
+            missing.append(label)
     return open_new_plan(request, db, mode, plan["name"], found, [], missing_note(missing),
                          f"Nothing to copy to {TABS[mode]}: the plan has no artwork left to copy.")
 

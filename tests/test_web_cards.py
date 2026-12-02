@@ -293,6 +293,26 @@ def test_card_print_copies_to_freeform(client):
     assert plans.get(db, pid) == source and plans.designs(db, pid) == theirs           # the Cards plan is untouched
 
 
+def test_copy_to_freeform_takes_the_shared_back(client):
+    from pathlib import Path
+    from urllib.parse import unquote
+    pid, _ = add(client, "carol.pdf", card_pdf((0.9, 0.5, 0.1), None))
+    client.post(f"/cards/{pid}/back", files={"file": ("crest.pdf", card_pdf((0.2, 0.7, 0.6), None), "application/pdf")})
+    job = print_front(client, pid)
+    db = store.connect()
+    shared = plans.get(db, pid)["params"]["shared_back"]
+    r = client.post(f"/history/{job}/copy", follow_redirects=False)
+    new = int(re.match(r"/free/(\d+)", r.headers["location"]).group(1))
+    assert "note=" not in r.headers["location"]
+    assert [(d["name"], d["front_path"], d["front_index"]) for d in plans.designs(db, new)] == [
+        ("carol", plans.designs(db, pid)[0]["front_path"], 0), ("crest (shared back)", shared["path"], 0)]
+    Path(shared["path"]).unlink()                                                      # its file has gone
+    r = client.post(f"/history/{job}/copy", follow_redirects=False)
+    assert "Skipped crest (shared back): file missing." in unquote(r.headers["location"])
+    new = int(re.match(r"/free/(\d+)", r.headers["location"]).group(1))
+    assert [d["name"] for d in plans.designs(db, new)] == ["carol"]
+
+
 def test_copy_of_a_plan_whose_files_are_gone_makes_nothing(client):
     from pathlib import Path
     pid, _ = add(client, "gone.pdf", card_pdf((0.1, 0.2, 0.3), (0.3, 0.2, 0.1)))
