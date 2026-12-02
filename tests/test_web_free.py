@@ -218,8 +218,8 @@ def test_free_print_copies_to_cards(client):
     h = client.get("/history").text
     assert "Copy to Cards" in h and "Copy to Freeform" not in h and "Open again in Labels" not in h
     r = client.post(f"/history/{job}/copy", follow_redirects=False)
-    assert r.status_code == 303 and "note=" not in r.headers["location"]
-    new = int(re.fullmatch(r"/cards/(\d+)", r.headers["location"]).group(1))
+    assert r.status_code == 303
+    new = int(re.fullmatch(r"/cards/(\d+)", r.headers["location"]).group(1))         # no notes: nothing was left out
     plan = plans.get(db, new)
     assert plan["mode"] == "cards" and plan["params"] == CardParams().to_dict() and plan["name"] == source["name"]
     mine, theirs = plans.designs(db, new), plans.designs(db, pid)

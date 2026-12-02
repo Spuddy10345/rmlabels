@@ -116,14 +116,14 @@ FLIP_TEXT = {
 
 
 # ── pages ─────────────────────────────────────────────────────────────────────
-def cards_page(request: Request, db, plan: dict, note: str | None = None):
+def cards_page(request: Request, db, plan: dict, note: str | None = None, info: str | None = None):
     plans.touch(db, plan["id"])  # reopening an older plan makes it the one the tab comes back to
     html = panel(request, db, plan).body.decode()
     return W.templates.TemplateResponse(request, "cards.html", {
         "plan": plan, "p": CardParams.from_dict(plan["params"]), "sizes": layout.CARD_SIZES, "accept": ACCEPT,
         "panel": html, "recent": plans.recent(db, "cards"), "cal": calibration(db),
         "chip": W.recent_job_chip(db), "shared_back": plan["params"].get("shared_back"),
-        "note": (note or "").strip()[:W.MAX_NOTE] or None,
+        "note": W.clean_note(note), "info": W.clean_note(info),
     })
 
 
@@ -133,8 +133,9 @@ def cards(request: Request, db: sqlite3.Connection = Depends(W.get_db)):
 
 
 @router.get("/cards/{pid}", response_class=HTMLResponse)
-def cards_open(request: Request, pid: int, note: str | None = None, db: sqlite3.Connection = Depends(W.get_db)):
-    return cards_page(request, db, get_plan(db, pid, "cards"), note)
+def cards_open(request: Request, pid: int, note: str | None = None, info: str | None = None,
+               db: sqlite3.Connection = Depends(W.get_db)):
+    return cards_page(request, db, get_plan(db, pid, "cards"), note, info)
 
 
 @router.post("/cards/new")

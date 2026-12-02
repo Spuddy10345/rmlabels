@@ -121,20 +121,23 @@ button:active:not(:disabled), .button:active { transform: translateY(1px); }
 button.small { min-height: 30px; padding: 3px 10px; font-weight: 500; }
 button.primary { font-size: 16px; }
 button:disabled { opacity: .5; cursor: progress; }
+.reopen button:disabled { cursor: not-allowed; }   /* History's "Plan put away": unavailable, not busy */
 
 .flash {
   display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-radius: var(--radius);
   background: var(--good-soft); color: var(--good); font-weight: 500;
 }
 .flash.error { background: var(--bad-soft); color: var(--bad); }
+.flash.info { background: var(--accent-soft); color: var(--text); }   /* a hint about the page, not a result */
 .flash button { color: inherit; border-color: currentColor; flex: none; }
 
 /* toast: fixed, so a result is visible wherever the page is scrolled */
 #toast {
   position: fixed; z-index: 20; left: 50%; transform: translateX(-50%);
   top: calc(56px + env(safe-area-inset-top)); width: min(560px, calc(100vw - 32px));
-  box-shadow: 0 6px 24px rgba(16, 24, 40, .18); border-radius: var(--radius);
+  display: flex; flex-direction: column; gap: 6px;   /* a hint and a warning can arrive together */
 }
+#toast > * { box-shadow: 0 6px 24px rgba(16, 24, 40, .18); border-radius: var(--radius); }
 #toast:empty { display: none; }
 
 /* thin progress bar while any request is in flight */

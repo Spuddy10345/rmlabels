@@ -29,9 +29,9 @@ document.body.addEventListener('htmx:beforeSwap', e => {
   show('The server returned an error. If you were printing, look at History and the printer before trying again.');
 });
 
-// Successes fade after a few seconds; errors stay until dismissed.
+// Successes fade after a few seconds; errors and hints stay until dismissed.
 document.body.addEventListener('htmx:afterSettle', () => {
-  const flash = toast().querySelector('.flash:not(.error):not([data-timed])');
+  const flash = toast().querySelector('.flash:not(.error):not(.info):not([data-timed])');
   // a toast offering Undo stays longer: nobody reaches for it within six seconds
   if (flash) { flash.dataset.timed = ''; setTimeout(() => flash.remove(), flash.querySelector('[hx-post]') ? 15000 : 6000); }
 });

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Freeform · Labels{% endblock %}
-{% block toast %}{% if note %}{% with message = note, error = true %}{% include "_flash.html" %}{% endwith %}{% endif %}{% endblock %}
+{% block toast %}{% include "_notes.html" %}{% endblock %}
 {% block content %}
 <h1 class="sr-only">Freeform</h1>
 <div class="layout">
@@ -134,7 +134,7 @@
 <dialog id="zoom" aria-label="Sheet preview"><img alt=""><button type="button" class="ghost small" data-close aria-label="Close preview">✕</button></dialog>
 <script>
   // A note from using a template is shown once: take it out of the address so a reload doesn't repeat it.
-  if (location.search.includes('note=')) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+  if (/[?&](note|info)=/.test(location.search)) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
   // Dropping or pasting a file anywhere on the page adds it as artwork (only dragged *files*: text dragging keeps working).
   const form = document.getElementById('upload'), input = document.getElementById('files');
   const send = files => { if (!files.length) return; const dt = new DataTransfer();

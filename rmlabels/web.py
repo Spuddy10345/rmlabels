@@ -42,7 +42,7 @@ JOB_STATE_LABEL = {"sent": "Sent", "queued": "Sent", "held": "Held", "printing":
 PREFS = {"mono": True, "fill": False, "draft": False}  # print options a fresh page starts with
 MAX_UPLOAD = 25 * 1024 * 1024    # one file; a label is a few hundred KB, a phone photo a few MB
 MAX_BODY = 100 * 1024 * 1024     # a whole upload request
-MAX_NOTE = 300                   # a ?note= arrives in the address bar, so it is cut to this before it is shown
+MAX_NOTE = 300                   # a ?note= / ?info= arrives in the address bar, so it is cut to this before it is shown
 HOSTS = ["127.0.0.1", "localhost", "*.ts.net"]  # what the app answers to (blocks DNS-rebinding); config adds more
 ENGINE = threading.RLock()      # pymupdf isn't thread-safe: hold this for anything that opens or draws a document
 PRINT_LOCK = threading.Lock()   # one print (or change to the saved sheet) at a time; slow CUPS calls run under this, not ENGINE
@@ -704,7 +704,8 @@ def history_label(job, state: str | None) -> str:
 
 
 @app.get("/history", response_class=HTMLResponse)
-def history(request: Request, before: int | None = None, note: str | None = None, db: sqlite3.Connection = Depends(get_db)):
+def history(request: Request, before: int | None = None, note: str | None = None, info: str | None = None,
+            db: sqlite3.Connection = Depends(get_db)):
     page = store.history(db, HISTORY_PAGE + 1, before)  # one extra, to know whether there are older prints
     states = refresh_states(db, [j for j, _ in page[:HISTORY_PAGE]])
     jobs = [(j, items, friendly(j["printed_at"]), history_label(j, states.get(j["id"], j["state"]))) for j, items in page[:HISTORY_PAGE]]
@@ -713,7 +714,7 @@ def history(request: Request, before: int | None = None, note: str | None = None
         f"SELECT id, name, mode, archived FROM plans WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
     return templates.TemplateResponse(request, "history.html", {
         "jobs": jobs, "plan_names": names, "older": page[HISTORY_PAGE - 1][0]["id"] if len(page) > HISTORY_PAGE else None,
-        "note": (note or "").strip()[:MAX_NOTE] or None})
+        "note": clean_note(note), "info": clean_note(info)})
 
 
 @app.get("/history/{job_id}/sheet.pdf")
@@ -741,22 +742,30 @@ def requeue(item: list[str] = Form([]), db: sqlite3.Connection = Depends(get_db)
 TABS = {"free": "Freeform", "cards": "Cards"}
 
 
-def with_note(url: str, notes: list[str]) -> str:
-    return url + ("?note=" + quote(" ".join(notes)[:MAX_NOTE], safe="") if notes else "")
+def clean_note(text: str | None) -> str | None:
+    """A ?note= or ?info= from the address bar, fit to show (the template escapes it)."""
+    return (text or "").strip()[:MAX_NOTE] or None
 
 
-def open_new_plan(request: Request, db, mode: str, name: str, found: list, notes: list[str], none: str):
-    """Start a `mode` plan holding `found` [(name, front, back or None)] and go to it, with `notes` saying what was left out.
-    With nothing to hold, no plan is made: back to History, saying so (`none`)."""
+def with_notes(url: str, info: list[str] | None = None, note: list[str] | None = None) -> str:
+    """url with notes for the page it opens: `info` is a hint (shown neutral), `note` a warning (shown red)."""
+    query = "&".join(f"{key}={quote(' '.join(texts)[:MAX_NOTE], safe='')}" for key, texts in (("info", info), ("note", note)) if texts)
+    return url + ("?" + query if query else "")
+
+
+def open_new_plan(request: Request, db, mode: str, name: str, found: list, hints: list[str], warnings: list[str], none: str):
+    """Start a `mode` plan holding `found` [(name, front, back or None)] and go to it. `hints` (text labels left out) are
+    shown as information, `warnings` (files that have gone) in red. With nothing to hold, no plan is made: back to History,
+    saying so (`none`)."""
     params = FreeLayout.default().to_dict() if mode == "free" else CardParams().to_dict()
     pid, over = web_plan.start_plan(db, mode, name, params, found)
     if over:
-        notes.append(f"Only the first {web_plan.MAX_DESIGNS} pieces of artwork were taken.")
+        warnings.append(f"Only the first {web_plan.MAX_DESIGNS} pieces of artwork were taken.")
     if pid is None:
-        return web_plan.go(request, with_note("/history", [none, *notes]))
+        return web_plan.go(request, with_notes("/history", note=[none, *hints, *warnings]))
     if mode == "free":
-        notes.insert(0, "Tap each artwork to put it on the sheet.")
-    return web_plan.go(request, with_note(f"/{mode}/{pid}", notes))
+        hints.insert(0, "Tap each artwork to put it on the sheet.")
+    return web_plan.go(request, with_notes(f"/{mode}/{pid}", info=hints, note=warnings))
 
 
 def missing_note(names: list[str]) -> list[str]:
@@ -783,8 +792,8 @@ def history_open(request: Request, job_id: int, mode: str, item: list[str] = For
             missing.append(it["name"])
         else:
             found += got
-    notes = [f"Skipped {texts} text label{'s' if texts != 1 else ''}: only files have artwork to place."] if texts else []
-    return open_new_plan(request, db, mode, f"From print {friendly(job['printed_at'])}", found, notes + missing_note(missing),
+    hints = [f"Skipped {texts} text label{'s' if texts != 1 else ''}: only files have artwork to place."] if texts else []
+    return open_new_plan(request, db, mode, f"From print {friendly(job['printed_at'])}", found, hints, missing_note(missing),
                          f"Nothing to open in {TABS[mode]}: tick a label that came from a file.")
 
 
@@ -807,7 +816,7 @@ def history_copy(request: Request, job_id: int, db: sqlite3.Connection = Depends
                 found.append((label, ref, None))
             else:
                 missing.append(label)
-    return open_new_plan(request, db, mode, plan["name"], found, missing_note(missing),
+    return open_new_plan(request, db, mode, plan["name"], found, [], missing_note(missing),
                          f"Nothing to copy to {TABS[mode]}: the plan has no artwork left to copy.")
 
 

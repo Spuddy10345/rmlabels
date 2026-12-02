@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}History · Labels{% endblock %}
-{% block toast %}{% if note %}{% with message = note, error = true %}{% include "_flash.html" %}{% endwith %}{% endif %}{% endblock %}
+{% block toast %}{% include "_notes.html" %}{% endblock %}
 {% block content %}
 <div class="narrow">
   <h1 class="sr-only">Print history</h1>
@@ -60,6 +60,6 @@
 {% block scripts %}
 <script>
   // A note is shown once: take it out of the address so a reload doesn't repeat it.
-  if (location.search.includes('note=')) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+  if (/[?&](note|info)=/.test(location.search)) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
 </script>
 {% endblock %}

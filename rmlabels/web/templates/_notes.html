@@ -1,0 +1,3 @@
+{# Notes handed to a page in its address: ?info= is a hint (neutral), ?note= is a warning (red). Shown once. #}
+{% if info %}{% with message = info, error = false, info = true %}{% include "_flash.html" %}{% endwith %}{% endif %}
+{% if note %}{% with message = note, error = true %}{% include "_flash.html" %}{% endwith %}{% endif %}

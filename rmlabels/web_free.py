@@ -101,7 +101,7 @@ def status_context(st: SimpleNamespace) -> dict:
 
 
 # ── pages ─────────────────────────────────────────────────────────────────────
-def free_page(request: Request, db, plan: dict, note: str | None = None):
+def free_page(request: Request, db, plan: dict, note: str | None = None, info: str | None = None):
     plans.touch(db, plan["id"])  # reopening an older plan makes it the one the tab comes back to
     st = free_state(db, plan)
     with W.ENGINE:
@@ -109,7 +109,7 @@ def free_page(request: Request, db, plan: dict, note: str | None = None):
     return W.templates.TemplateResponse(request, "freeform.html", {
         **status_context(st), "designs": st.designs, "sizes": sizes, "layout": st.lay.to_dict(),
         "warnings": free_warnings(st.lay, st.names), "accept": ACCEPT, "recent": plans.recent(db, "free"),
-        "chip": W.recent_job_chip(db), "templates": template_rows(db), "note": (note or "").strip()[:MAX_NOTE] or None,
+        "chip": W.recent_job_chip(db), "templates": template_rows(db), "note": W.clean_note(note), "info": W.clean_note(info),
     })
 
 
@@ -119,8 +119,9 @@ def free(request: Request, db: sqlite3.Connection = Depends(W.get_db)):
 
 
 @router.get("/free/{pid}", response_class=HTMLResponse)
-def free_open(request: Request, pid: int, note: str | None = None, db: sqlite3.Connection = Depends(W.get_db)):
-    return free_page(request, db, get_plan(db, pid), note)
+def free_open(request: Request, pid: int, note: str | None = None, info: str | None = None,
+              db: sqlite3.Connection = Depends(W.get_db)):
+    return free_page(request, db, get_plan(db, pid), note, info)
 
 
 @router.post("/free/new")

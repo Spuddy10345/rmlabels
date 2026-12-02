@@ -281,7 +281,7 @@ def test_card_print_copies_to_freeform(client):
     source, theirs = plans.get(db, pid), plans.designs(db, pid)
     r = client.post(f"/history/{job}/copy", follow_redirects=False)
     assert r.status_code == 303
-    m = re.fullmatch(r"/free/(\d+)\?note=(.*)", r.headers["location"])
+    m = re.fullmatch(r"/free/(\d+)\?info=(.*)", r.headers["location"])          # a hint only: nothing was left out
     new = int(m.group(1))
     plan = plans.get(db, new)
     assert plan["mode"] == "free" and plan["params"] == FreeLayout.default().to_dict() and plan["name"] == source["name"]

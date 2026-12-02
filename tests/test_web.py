@@ -887,12 +887,13 @@ def label_job(*entries) -> tuple[int, list[int]]:
     return job, ids
 
 
-def opened_plan(r, mode) -> tuple[int, str]:
-    """(new plan id, its note) from an Open in redirect."""
+def opened_plan(r, mode) -> tuple[int, str, str]:
+    """(new plan id, its hint (?info=), its warning (?note=)) from an Open in redirect."""
     assert r.status_code == 303, r.text
     url = urlsplit(r.headers["location"])
     assert url.path.startswith(f"/{mode}/")
-    return int(url.path.rsplit("/", 1)[1]), parse_qs(url.query).get("note", [""])[0]
+    query = parse_qs(url.query)
+    return int(url.path.rsplit("/", 1)[1]), query.get("info", [""])[0], query.get("note", [""])[0]
 
 
 def test_label_print_opens_again_in_labels(client):
@@ -909,7 +910,7 @@ def test_label_print_opens_in_freeform_with_only_the_ticked_files(client):
     _, (x,) = label_job(("elsewhere.pdf", pages_pdf(1, "elsewhere")))
     before = [[dict(i) for i in items] for _, items in store.history(store.connect())]
     r = client.post(f"/history/{job}/open/free", data={"item": [str(a), str(t), str(x)]}, follow_redirects=False)
-    pid, note = opened_plan(r, "free")
+    pid, info, note = opened_plan(r, "free")
     db = store.connect()
     plan = plans.get(db, pid)
     assert plan["mode"] == "free" and plan["params"] == FreeLayout.default().to_dict()
@@ -917,21 +918,23 @@ def test_label_print_opens_in_freeform_with_only_the_ticked_files(client):
     designs = plans.designs(db, pid)                     # not one.pdf (unticked), nor elsewhere.pdf (another print's item)
     assert [(d["name"], d["front_index"], d["back_path"]) for d in designs] == [("two p1", 0, None), ("two p2", 1, None)]
     assert (designs[0]["front_sha"], designs[0]["front_path"]) == (store.get_item(db, a)["sha256"], store.get_item(db, a)["path"])
-    assert "Tap each artwork to put it on the sheet." in note and "Skipped 1 text label" in note
-    assert "Tap each artwork to put it on the sheet." in client.get(r.headers["location"]).text
+    assert "Tap each artwork to put it on the sheet." in info and "Skipped 1 text label" in info and note == ""
+    page = client.get(r.headers["location"]).text
+    assert 'class="flash info" role="status"><span class="grow">Tap each artwork to put it on the sheet.' in page
+    assert 'class="flash error"' not in page                             # a hint, not shown as an error
     assert [[dict(i) for i in items] for _, items in store.history(db)] == before and store.queue(db) == []   # History untouched
 
 
 def test_label_print_opens_in_cards_and_pairs_two_page_pdfs(client):
     job, (a, b) = label_job(("pair.pdf", pages_pdf(2, "pair")), ("three.pdf", pages_pdf(3, "three")))
     r = client.post(f"/history/{job}/open/cards", data={"item": [str(a), str(b)]}, follow_redirects=False)
-    pid, note = opened_plan(r, "cards")
+    pid, info, note = opened_plan(r, "cards")
     db = store.connect()
     plan = plans.get(db, pid)
     assert plan["mode"] == "cards" and plan["params"] == CardParams().to_dict() and plan["name"].startswith("From print ")
     assert [(d["name"], d["front_index"], d["back_index"]) for d in plans.designs(db, pid)] == [
         ("pair", 0, 1), ("three p1", 0, None), ("three p2", 1, None), ("three p3", 2, None)]
-    assert note == "" and client.get(r.headers["location"]).status_code == 200
+    assert info == note == "" and 'class="flash' not in client.get(r.headers["location"]).text
     r = client.post(f"/history/{job}/open/cards", data={"item": [str(a)]}, headers={"hx-request": "true"})
     assert r.status_code == 204 and r.headers["hx-redirect"].startswith("/cards/")
 
@@ -944,10 +947,31 @@ def test_missing_file_is_skipped_with_a_note(client):
         db.execute("UPDATE items SET path = NULL, job_id = ? WHERE id = ?", (job, c))      # a damaged row: no stored copy at all
         db.commit()
     r = client.post(f"/history/{job}/open/cards", data={"item": [str(a), str(b), str(c)]}, follow_redirects=False)
-    pid, note = opened_plan(r, "cards")
+    pid, info, note = opened_plan(r, "cards")
     assert [d["name"] for d in plans.designs(store.connect(), pid)] == ["kept"]
-    assert "gone.pdf, pathless.pdf: file missing" in note
-    assert "gone.pdf" in client.get(r.headers["location"]).text          # the Cards page shows the note too
+    assert "gone.pdf, pathless.pdf: file missing" in note and info == ""
+    page = client.get(r.headers["location"]).text                        # the Cards page shows it, as a warning
+    assert 'class="flash error" role="alert"><span class="grow">Skipped gone.pdf, pathless.pdf: file missing.' in page
+
+
+def test_hints_and_warnings_from_the_address_look_different(client):
+    """?info= is a neutral hint and ?note= a red warning, on every page that takes them; both escaped and bounded."""
+    pid = plans.create(store.connect(), "cards", "Hints", CardParams().to_dict())
+    free = plans.create(store.connect(), "free", "Hints", FreeLayout.default().to_dict())
+    for url in ("/history", f"/cards/{pid}", f"/free/{free}"):
+        page = client.get(url, params={"info": "<b>hint</b>"}).text
+        assert 'class="flash info" role="status"><span class="grow">&lt;b&gt;hint&lt;/b&gt;' in page
+        assert 'class="flash error"' not in page and "<b>hint" not in page
+        page = client.get(url, params={"note": "warning"}).text
+        assert 'class="flash error" role="alert"><span class="grow">warning' in page and 'class="flash info"' not in page
+        page = client.get(url, params={"info": "hint", "note": "warning", "x": "1"}).text
+        assert page.index('class="flash info"') < page.index('class="flash error"')   # both shown, the hint first
+        assert "x" * 301 not in client.get(url, params={"info": "x" * 400}).text
+        assert 'class="flash' not in client.get(url).text
+    css = (web.HERE / "static" / "app.css").read_text()
+    assert ".flash.info {" in css and ".reopen button:disabled { cursor: not-allowed; }" in css
+    js = (web.HERE / "static" / "app.js").read_text()
+    assert ".flash:not(.error):not(.info):not([data-timed])" in js            # a hint stays until dismissed
 
 
 def test_nothing_usable_ticked_goes_back_to_history_with_a_note(client):
