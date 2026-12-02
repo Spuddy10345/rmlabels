@@ -19,7 +19,7 @@
 <body hx-indicator="#busy">
   <a class="skip" href="#main">Skip to the content</a>
   <div id="busy" class="htmx-indicator" aria-hidden="true"></div>
-  <div id="toast" aria-live="polite"></div>
+  <div id="toast" aria-live="polite">{% block toast %}{% endblock %}</div>
   <header class="topbar">
     <a class="brand" href="/">📦 Labels</a>
     {% set path = request.url.path %}

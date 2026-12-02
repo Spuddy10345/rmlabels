@@ -260,3 +260,128 @@ def test_print_failures_are_reported_and_not_counted(client, monkeypatch):
     r = client.post(f"/free/{pid}/print", data={"side": "front", "v": v_of(client, pid)})
     assert r.status_code == 500 and "It was sent to the printer, but I couldn&#39;t save that (disk full)" in r.text
     assert len(client.printed) == 1                                   # it did go to CUPS
+
+
+# ── templates ─────────────────────────────────────────────────────────────────
+def save_tpl(client, pid, name="Cards", kind="full", **kw):
+    return client.post(f"/free/{pid}/templates", data={"name": name, "kind": kind}, **kw)
+
+
+def new_plan_of(r) -> int:
+    assert r.status_code == 303, r.text
+    return int(re.fullmatch(r"/free/(\d+)(\?.*)?", r.headers["location"]).group(1))
+
+
+def test_full_template_recreates_the_artwork_in_a_new_plan(client):
+    pid, dids = with_art(client, pages=2)
+    sent = lay(item(dids[0], rot=30), item(dids[1], "back", 2, x=5), item(None, n=3), item(dids[0], n=4, z=9))
+    assert post_layout(client, pid, sent).status_code == 200
+    r = save_tpl(client, pid, "  Business cards  ")
+    assert r.status_code == 200 and "Business cards" in r.text and "2 pieces of artwork" in r.text
+    db = store.connect()
+    (t,) = plans.templates(db, "free")
+    assert t["kind"] == "full" and t["name"] == "Business cards"
+    assert t["payload"]["layout"] == FreeLayout.from_dict(sent).to_dict()
+    assert set(t["payload"]["art"]) == {str(d) for d in dids}                          # art listed once however often it is used
+    assert set(t["payload"]["art"][str(dids[0])]) == {"sha", "path", "index", "name"}
+
+    r = client.post(f"/free/templates/{t['id']}/apply", follow_redirects=False)
+    new = new_plan_of(r)
+    assert new != pid and "note=" not in r.headers["location"]
+    plan = plans.get(db, new)
+    assert plan["mode"] == "free" and plan["name"] == "Business cards"
+    mine = plans.designs(db, new)
+    assert len(mine) == 2 and not {d["id"] for d in mine} & set(dids)
+    assert [(d["front_sha"], d["front_index"]) for d in mine] == [(d["front_sha"], d["front_index"]) for d in plans.designs(db, pid)]
+    remap = {dids[0]: mine[0]["id"], dids[1]: mine[1]["id"]}
+    lay_new = FreeLayout.from_dict(plan["params"], {d["id"] for d in mine})              # still valid for the new plan
+    want = [dict(i, design=remap.get(i["design"])) for i in FreeLayout.from_dict(sent).to_dict()["items"]]
+    assert lay_new.to_dict()["items"] == want
+    assert params(pid) == FreeLayout.from_dict(sent).to_dict() and len(plans.designs(db, pid)) == 2   # the first plan is untouched
+    assert client.get(f"/free/{new}").status_code == 200
+    r = client.post(f"/free/templates/{t['id']}/apply", headers={"hx-request": "true"})
+    assert r.status_code == 204 and re.fullmatch(r"/free/\d+", r.headers["hx-redirect"])     # always a fresh plan
+
+
+def test_positions_template_gives_empty_boxes(client):
+    pid, (did,) = with_art(client)
+    sent = lay(item(did, rot=10), item(did, "back", 2))
+    post_layout(client, pid, sent)
+    assert "empty boxes" in save_tpl(client, pid, "Layout", "positions").text
+    (t,) = plans.templates(store.connect(), "free")
+    assert t["kind"] == "positions" and "art" not in t["payload"]
+    assert [i["design"] for i in t["payload"]["layout"]["items"]] == [None, None]
+    new = new_plan_of(client.post(f"/free/templates/{t['id']}/apply", follow_redirects=False))
+    db = store.connect()
+    assert plans.designs(db, new) == []
+    items = plans.get(db, new)["params"]["items"]
+    assert [i["design"] for i in items] == [None, None] and [i["rot"] for i in items] == [10, 0]
+    assert [(i["x"], i["y"], i["w"], i["h"]) for i in items] == [(20, 21, 60, 40), (20, 22, 60, 40)]
+    page = client.get(f"/free/{new}").text
+    assert "2 empty box(es) won&#39;t print." in page                                  # the editor warns about them
+
+
+def test_missing_art_file_becomes_a_placeholder_with_a_note(client):
+    pid, dids = with_art(client, pages=2)
+    post_layout(client, pid, lay(item(dids[0]), item(dids[1], n=2)))
+    save_tpl(client, pid, "Gone")
+    db = store.connect()
+    (t,) = plans.templates(db, "free")
+    gone = {**t["payload"]["art"][str(dids[1])], "path": "/nonexistent/lost <b>file</b>.pdf", "name": "lost.pdf"}
+    db.execute("UPDATE templates SET payload = ? WHERE id = ?",
+               (json.dumps({**t["payload"], "art": {**t["payload"]["art"], str(dids[1]): gone}}), t["id"]))
+    db.commit()
+    r = client.post(f"/free/templates/{t['id']}/apply", follow_redirects=False)
+    new = new_plan_of(r)
+    assert "note=" in r.headers["location"]
+    mine = plans.designs(db, new)
+    assert len(mine) == 1                                                              # only the file that exists came back
+    assert [i["design"] for i in plans.get(db, new)["params"]["items"]] == [mine[0]["id"], None]
+    page = client.get(r.headers["location"]).text
+    assert "lost.pdf" in page and "1 empty box" in page and 'class="flash error"' in page
+    r = client.get(f"/free/{new}?note=%3Cmarquee%3Ehi%3C/marquee%3E")
+    assert "<marquee>" not in r.text and "&lt;marquee&gt;hi" in r.text                  # a note from the URL is escaped
+    assert "x" * 301 not in client.get(f"/free/{new}?note={'x' * 400}").text           # and bounded
+    assert 'class="flash' not in client.get(f"/free/{new}").text                       # shown only when asked for
+
+
+def test_delete_template(client):
+    pid, (did,) = with_art(client)
+    post_layout(client, pid, lay(item(did)))
+    save_tpl(client, pid, "One")
+    save_tpl(client, pid, "Two", "positions")
+    db = store.connect()
+    one, two = sorted(plans.templates(db, "free"), key=lambda t: t["name"] != "One")
+    assert f'hx-post="/free/templates/{one["id"]}/delete"' in client.get(f"/free/{pid}").text and 'data-arm="Tap again to delete"' in client.get(f"/free/{pid}").text
+    r = client.post(f"/free/templates/{one['id']}/delete", data={"pid": pid})
+    assert r.status_code == 200 and "One" not in r.text and "Two" in r.text
+    assert [t["name"] for t in plans.templates(db, "free")] == ["Two"]
+    assert client.post(f"/free/templates/{one['id']}/delete", data={"pid": pid}).status_code == 404
+    assert client.post(f"/free/templates/{one['id']}/apply").status_code == 404
+
+
+def test_templates_are_per_mode(client):
+    pid, (did,) = with_art(client)
+    db = store.connect()
+    cards = plans.save_template(db, "Cards only", "cards", "full", {"params": {}, "designs": []})
+    own = plans.save_template(db, "Mine", "free", "positions", {"layout": FreeLayout.default().to_dict()})
+    page = client.get(f"/free/{pid}").text
+    assert "Mine" in page and "Cards only" not in page
+    assert client.post(f"/free/templates/{cards}/apply").status_code == 404           # not a Freeform template
+    assert client.post(f"/free/templates/{cards}/delete", data={"pid": pid}).status_code == 404
+    assert plans.get_template(db, cards) is not None
+    assert plans.get_template(db, own)["name"] == "Mine"
+
+
+def test_template_save_checks_its_input(client):
+    pid, (did,) = with_art(client)
+    post_layout(client, pid, lay(item(did)))
+    r = save_tpl(client, pid, "x", "everything", headers={"hx-request": "true"})
+    assert r.status_code == 422 and "full or positions" in r.text and r.headers["hx-retarget"] == "#toast"
+    assert client.post(f"/free/{pid}/templates", data={"name": "x"}).status_code == 422
+    assert save_tpl(client, 99999).status_code == 404
+    assert plans.templates(store.connect(), "free") == []
+    assert save_tpl(client, pid, "  ").status_code == 200
+    assert save_tpl(client, pid, "n" * 200).status_code == 200
+    names = sorted(t["name"] for t in plans.templates(store.connect(), "free"))
+    assert names == ["Untitled", "n" * 80]

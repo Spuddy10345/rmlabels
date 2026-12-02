@@ -10,7 +10,9 @@ import dataclasses
 import datetime as dt
 import json
 import logging
+import os
 import sqlite3
+from urllib.parse import quote
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +32,7 @@ _art: dict[tuple, bytes] = {}                       # (file, page, dpi) → PNG 
 _sizes: dict[tuple, tuple[float, float]] = {}       # (file, page) → its size in mm, so the editor can place it at natural size
 _previews: dict[tuple, bytes] = {}                  # (plan token, side, dpi) → PNG of a sheet
 KEEP_ART = 60
+MAX_NOTE = 300                                      # a note arrives in the address bar, so it is cut to this before it is shown
 
 
 # ── state ─────────────────────────────────────────────────────────────────────
@@ -98,7 +101,7 @@ def status_context(st: SimpleNamespace) -> dict:
 
 
 # ── pages ─────────────────────────────────────────────────────────────────────
-def free_page(request: Request, db, plan: dict):
+def free_page(request: Request, db, plan: dict, note: str | None = None):
     plans.touch(db, plan["id"])  # reopening an older plan makes it the one the tab comes back to
     st = free_state(db, plan)
     with W.ENGINE:
@@ -106,7 +109,7 @@ def free_page(request: Request, db, plan: dict):
     return W.templates.TemplateResponse(request, "freeform.html", {
         **status_context(st), "designs": st.designs, "sizes": sizes, "layout": st.lay.to_dict(),
         "warnings": free_warnings(st.lay, st.names), "accept": ACCEPT, "recent": plans.recent(db, "free"),
-        "chip": W.recent_job_chip(db),
+        "chip": W.recent_job_chip(db), "templates": template_rows(db), "note": (note or "").strip()[:MAX_NOTE] or None,
     })
 
 
@@ -116,8 +119,8 @@ def free(request: Request, db: sqlite3.Connection = Depends(W.get_db)):
 
 
 @router.get("/free/{pid}", response_class=HTMLResponse)
-def free_open(request: Request, pid: int, db: sqlite3.Connection = Depends(W.get_db)):
-    return free_page(request, db, get_plan(db, pid))
+def free_open(request: Request, pid: int, note: str | None = None, db: sqlite3.Connection = Depends(W.get_db)):
+    return free_page(request, db, get_plan(db, pid), note)
 
 
 @router.post("/free/new")
@@ -199,6 +202,110 @@ def free_art(pid: int, did: int, dpi: int = 100, db: sqlite3.Connection = Depend
     d = P.get_design(db, pid, did)
     png = P.page_png(_art, d["front_path"], d["front_index"], max(30, min(150, dpi)), KEEP_ART)
     return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+# ── templates ─────────────────────────────────────────────────────────────────
+def template_rows(db) -> list[dict]:
+    """The Freeform templates with a one-line description of each, for the list."""
+    rows = []
+    for t in plans.templates(db, "free"):
+        try:
+            items = t["payload"]["layout"]["items"]
+            n_art = len(t["payload"].get("art", {})) if t["kind"] == "full" else 0
+            summary = (f"{len(items)} box(es), {n_art} pieces of artwork" if t["kind"] == "full"
+                       else f"{len(items)} empty boxes")
+        except (KeyError, TypeError):
+            summary = "can't be read"
+        rows.append({**t, "summary": summary})
+    return rows
+
+
+def templates_list(request: Request, db, plan: dict, message: str | None = None, error: bool = False):
+    return W.templates.TemplateResponse(request, "_free_templates.html", {
+        "plan": plan, "templates": template_rows(db), "oob": True, "message": message, "error": error})
+
+
+def get_template(db, tid: int) -> dict:
+    t = plans.get_template(db, tid)
+    if not t or t["mode"] != "free":
+        raise HTTPError(404)
+    return t
+
+
+@router.post("/free/{pid}/templates", response_class=HTMLResponse)
+def free_template_save(request: Request, pid: int, name: str = Form(""), kind: str = Form(""),
+                       db: sqlite3.Connection = Depends(W.get_db)):
+    """Keep this plan's layout for reuse: "full" with its artwork, or "positions" with every box emptied."""
+    plan = get_plan(db, pid)
+    if kind not in ("full", "positions"):
+        raise HTTPError(422, "Choose whether to save it with the artwork or as empty boxes (full or positions).")
+    by_id = {d["id"]: d for d in plans.designs(db, pid)}
+    try:
+        layout = FreeLayout.from_dict(plan["params"], set(by_id)).to_dict()
+    except PlanError as e:
+        raise HTTPError(422, f"This layout can't be saved yet: {e}") from None
+    if kind == "positions":
+        payload = {"layout": {**layout, "items": [{**i, "design": None} for i in layout["items"]]}}
+    else:
+        used = {i["design"] for i in layout["items"] if i["design"] is not None}
+        payload = {"layout": layout, "art": {
+            str(did): {"sha": d["front_sha"], "path": d["front_path"], "index": d["front_index"], "name": d["front_name"]}
+            for did, d in by_id.items() if did in used}}
+    plans.save_template(db, name, "free", kind, payload)
+    return templates_list(request, db, plan, "Saved the template." if kind == "full" else "Saved the template as empty boxes.")
+
+
+@router.post("/free/templates/{tid}/apply")
+def free_template_apply(request: Request, tid: int, db: sqlite3.Connection = Depends(W.get_db)):
+    """Start a new plan from a template (the current plan is never touched). Artwork whose file has gone from the disk
+    leaves its boxes empty, and the new page says so once, in ?note=."""
+    t = get_template(db, tid)
+    payload = t["payload"]
+    try:
+        raw = payload["layout"]
+        FreeLayout.from_dict(raw)
+        art = payload.get("art") if t["kind"] == "full" else {}
+        art = art if isinstance(art, dict) else {}
+    except (KeyError, TypeError, PlanError):
+        raise HTTPError(422, "That template can't be read.") from None
+    pid = plans.create(db, "free", t["name"], FreeLayout.default().to_dict())
+    remap: dict[int, int] = {}      # the template's design id → the new plan's
+    lost: dict[int, str] = {}       # ids whose file is gone → its name
+    for item in raw["items"]:
+        old = item["design"]
+        if old is None or old in remap or old in lost:
+            continue
+        ref = art.get(str(old))
+        if usable_art(ref):
+            stem = Path(ref["name"]).stem
+            label = stem if ref["index"] == 0 else f"{stem} p{ref['index'] + 1}"
+            remap[old] = plans.add_design(db, pid, label, {k: ref[k] for k in ("sha", "path", "index", "name")})
+        else:
+            lost[old] = ref["name"] if isinstance(ref, dict) and isinstance(ref.get("name"), str) else "unknown file"
+    items = [{**i, "design": remap.get(i["design"])} for i in raw["items"]]
+    emptied = sum(1 for i in raw["items"] if i["design"] in lost)
+    plans.set_params(db, pid, FreeLayout.from_dict({**raw, "items": items}, set(remap.values())).to_dict())
+    url = f"/free/{pid}"
+    if emptied and t["kind"] == "full":
+        note = f"{emptied} empty box(es): artwork file missing ({', '.join(dict.fromkeys(lost.values()))})."
+        url += "?note=" + quote(note[:MAX_NOTE], safe="")
+    return P.go(request, url)
+
+
+def usable_art(ref) -> bool:
+    """A template's art entry that is well formed and whose file is still on the disk."""
+    return (isinstance(ref, dict) and isinstance(ref.get("path"), str) and isinstance(ref.get("sha"), str)
+            and isinstance(ref.get("name"), str) and isinstance(ref.get("index"), int) and not isinstance(ref["index"], bool)
+            and ref["index"] >= 0 and os.path.exists(ref["path"]))
+
+
+@router.post("/free/templates/{tid}/delete", response_class=HTMLResponse)
+def free_template_delete(request: Request, tid: int, pid: int = Form(...), db: sqlite3.Connection = Depends(W.get_db)):
+    """pid is the plan whose page the list is on, so the fragment's Save form stays pointed at it."""
+    plan = get_plan(db, pid)
+    get_template(db, tid)
+    plans.delete_template(db, tid)
+    return templates_list(request, db, plan, "Deleted the template.")
 
 
 # ── the layout ────────────────────────────────────────────────────────────────
