@@ -125,6 +125,47 @@ has its own artwork and never touches the sheet position the Labels tab tracks.
 4. **If the back is off.** "Front test" / "Back test" print crosses on every card corner on plain paper. Turn
    the sheet over as for a real run, hold it to the light, and enter how far apart the crosses are under
    "Back alignment" (mm, + is right / down).
+
+### Freeform tab (artwork anywhere on A4)
+For sheets that aren't a grid: stickers, inserts, thank-you notes, one-off designs. You place each piece of
+artwork where you like, front and back, and it prints on A4 with Epson Matte. It has its own plans, separate from
+Labels and Cards (*New plan*, *Put away*, *Other plans*), and saves as you edit.
+
+1. **Add artwork.** Drop or paste PDFs and pictures anywhere on the page, or use *Add artwork*. Every page is its own
+   piece of artwork (up to 40 per plan). Tap one in the list to put it on the side you're editing: it goes in at its
+   natural size, shrunk only if it won't fit inside the margins. With an item selected, tapping artwork fills or
+   swaps that box instead. The box takes the artwork's shape so all of it shows: bigger artwork is shrunk to fit,
+   smaller stays its size unless *Enlarge smaller artwork to fill the box* is on. Removing artwork leaves its boxes
+   on the sheet as empty boxes.
+2. **Move and shape it.** Drag to move: it snaps to the sheet's edges and centre, the margins, other items and the
+   grid (hold Option/Alt to move freely). Drag a corner to resize (Shift, or *Keep its shape when resizing*, keeps
+   the proportions). Drag the round handle to turn it: it clicks to every 15° (hold Shift for free turning). On a
+   touch screen, pinch to resize and twist to turn. The side panel has exact values: x, y, width, height, turn
+   (with 90° buttons), crop left / right / top / bottom in %, outline width and colour, *Send back*, *Bring
+   forward*, *Duplicate* and *Remove* (two taps). Arrow keys nudge 0.1 mm (Shift: 1 mm), ⌘D duplicates, Delete
+   removes, Esc deselects, ⌘Z / ⇧⌘Z undo and redo (also *Undo* and *Redo*). *−*, *Fit* and *+* zoom the editor.
+3. **Margins, snapping and cut marks.** Under *Sheet*: four margins (3–50 mm, blue on the editor), a grid to snap to
+   (off, 0.5, 1, 5 or 10 mm) and *Cut marks on the front*, which put small ticks at the corners of every item, ready
+   for a guillotine. The red line is 3 mm in from the paper's edge: the printer can't print outside it, so
+   anything crossing it will be cut off, and anything crossing the margins is flagged. These are warnings under the
+   sheet; they don't stop a print. Cut marks are left off wherever they'd fall inside that 3 mm. *Check print
+   preview* shows the real result with the margin lines and empty boxes drawn on (those never print).
+4. **Front, turn over, back.** The *Front* and *Back* tabs edit each side. The back tab shows the front faintly,
+   flipped the way it will show through the paper, so you can line things up behind it. Choose how you'll turn the
+   paper under *Turn the paper over the* (long edge like a page, or short edge like a calendar). The back
+   is printed as drawn, with no mirroring to work out. *Print front* then *Print back* are two taps each; after the
+   front, the page tells you how to turn the sheet over. The back won't print until the front has been. *Front PDF*
+   and *Back PDF* open either side without printing.
+5. **If the back is off.** Freeform uses the same back alignment as the Cards tab. Print its *Front test* and
+   *Back test* and enter the offset there; it then applies to Freeform backs too.
+6. **Templates.** Under *Templates*, *Save* the layout as *With artwork* or *Empty boxes only* (the positions,
+   sizes, turns and outlines, ready to fill with new artwork). *Use* starts a new plan from it and leaves the
+   current one alone. If a saved piece of artwork's file has gone, its box comes back empty and the page says so.
+
+Each print saves `rm-free-<plan>-<front|back>-<date>-<time>.pdf` in the output folder (`out_dir` in the config,
+`~/Downloads` by default), at Epson Matte, High Quality, 720 dpi, colour. Freeform and Cards prints don't change which labels on
+the label sheet are used.
+
 ### iPhone share-sheet Shortcut
 
 1. Create a new Shortcut. In its details, turn on *Show in Share Sheet* and set it to accept
