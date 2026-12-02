@@ -162,14 +162,83 @@ test('fitInto: smaller art keeps its size unless grow is on', () => {
   assert.deepEqual([grown.w, grown.h, grown.x, grown.y], [50, 25, 0, 12.5]);
 });
 
-test('newItem: natural size scaled into the margins, centred, cascaded 5 mm', () => {
+test('newItem: natural size scaled into the margins, in the top-left corner of an empty side', () => {
   const a = F.newItem({id: 3, w: 300, h: 300}, LAYOUT, 0);
-  assert.deepEqual([a.design, a.w, a.h, a.x, a.y, a.rot, a.side], [3, 200, 200, 5, 48.5, 0, 'front']);
+  assert.deepEqual([a.design, a.w, a.h, a.x, a.y, a.rot, a.side], [3, 200, 200, 5, 5, 0, 'front']);
   assert.match(a.id, /^i[0-9a-z]+$/);
   assert.deepEqual(a.crop, {l: 0, t: 0, r: 0, b: 0}); assert.deepEqual(a.border, {w: 0, color: '#000000'});
   const b = F.newItem({id: 3, w: 40, h: 20}, LAYOUT, 2, 'back');
-  assert.deepEqual([b.w, b.h, b.x, b.y, b.side], [40, 20, 95, 148.5 - 10 + 10, 'back']);
+  assert.deepEqual([b.w, b.h, b.x, b.y, b.side], [40, 20, 5, 5, 'back']);
   assert.notEqual(a.id, F.newItem({id: 3, w: 300, h: 300}, LAYOUT, 0).id);
+});
+
+test('newItem puts the second piece beside the first, not on it; the other side does not count', () => {
+  const lay = {...LAYOUT, items: [item({id: 'f', x: 5, y: 5, w: 60, h: 40})]};
+  const b = F.newItem({id: 2, w: 60, h: 40}, lay, 1);
+  assert.deepEqual([b.x, b.y], [65, 5]);
+  const back = F.newItem({id: 2, w: 60, h: 40}, lay, 0, 'back');
+  assert.deepEqual([back.x, back.y], [5, 5]);
+  // a row that is full moves down to the first row with room
+  const row = {...LAYOUT, items: [item({id: 'w', x: 5, y: 5, w: 200, h: 40})]};
+  assert.deepEqual([F.newItem({id: 2, w: 60, h: 40}, row, 1).x, F.newItem({id: 2, w: 60, h: 40}, row, 1).y], [5, 45]);
+});
+
+test('newItem tests against the turned box of what is there, and lands on the snap grid', () => {
+  // 40×20 turned 90° about (25, 15) covers x 15..35, y -5..35: a 10 mm square fits at the corner, left of it
+  const lay = {...LAYOUT, items: [item({id: 't', x: 5, y: 5, w: 40, h: 20, rot: 90})]};
+  const a = F.newItem({id: 2, w: 10, h: 10}, lay, 1);
+  assert.deepEqual([a.x, a.y], [5, 5]);
+  const b = F.newItem({id: 2, w: 30, h: 10}, lay, 1);
+  assert.deepEqual([b.x, b.y], [35, 5]);
+  const grid = F.newItem({id: 2, w: 30, h: 10}, {...lay, snap: 10}, 1);
+  assert.deepEqual([grid.x, grid.y], [40, 10]);
+});
+
+test('newItem on a full side falls back to the cascade, kept inside the margins', () => {
+  const full = {...LAYOUT, items: [item({id: 'all', x: 5, y: 5, w: 200, h: 287})]};
+  for (const [w, h, n] of [[300, 300, 1], [40, 20, 9], [150, 30, 9], [10, 280, 7]]) {
+    const it = F.newItem({id: 2, w, h}, full, n);
+    assert.ok(it.x >= 5 && it.x + it.w <= 205 + 1e-9 && it.y >= 5 && it.y + it.h <= 292 + 1e-9, JSON.stringify([w, h, n, it.x, it.y]));
+  }
+  const c = F.newItem({id: 2, w: 40, h: 20}, full, 2);
+  assert.deepEqual([c.x, c.y], [5 + 80 + 10, 5 + 133.5 + 10]);   // centred, then 5 mm down and right per item
+});
+
+test('keyAction: shortcuts never fire while typing in a field', () => {
+  for (const e of [{key: 'ArrowLeft'}, {key: 'Backspace'}, {key: 'Delete'}, {key: 'z', meta: true}, {key: 'd', ctrl: true}, {key: 'Escape'}]) {
+    assert.equal(F.keyAction(e, 'field', true), null, JSON.stringify(e));
+  }
+});
+
+test('keyAction: editing keys only act with focus in the editor and something selected', () => {
+  for (const e of [{key: 'ArrowLeft'}, {key: 'Backspace'}, {key: 'Delete'}, {key: 'd', meta: true}]) {
+    assert.equal(F.keyAction(e, 'page', true), null, JSON.stringify(e));       // focus elsewhere on the page
+    assert.equal(F.keyAction(e, 'editor', false), null, JSON.stringify(e));    // nothing selected
+  }
+  assert.deepEqual(F.keyAction({key: 'ArrowLeft'}, 'editor', true), {act: 'nudge', dx: -0.1, dy: 0});
+  assert.deepEqual(F.keyAction({key: 'ArrowDown', shift: true}, 'editor', true), {act: 'nudge', dx: 0, dy: 1});
+  assert.equal(F.keyAction({key: 'ArrowLeft', alt: true}, 'editor', true), null);
+  assert.deepEqual(F.keyAction({key: 'Backspace'}, 'editor', true), {act: 'remove'});
+  assert.deepEqual(F.keyAction({key: 'Delete'}, 'editor', true), {act: 'remove'});
+  assert.equal(F.keyAction({key: 'Backspace', meta: true}, 'editor', true), null);
+  assert.deepEqual(F.keyAction({key: 'd', meta: true}, 'editor', true), {act: 'duplicate'});
+  assert.deepEqual(F.keyAction({key: 'D', ctrl: true}, 'editor', true), {act: 'duplicate'});
+  assert.deepEqual(F.keyAction({key: 'Escape'}, 'editor', true), {act: 'deselect'});
+  assert.equal(F.keyAction({key: 'x'}, 'editor', true), null);
+});
+
+test('keyAction: undo and redo work anywhere but a field', () => {
+  for (const where of ['page', 'editor']) {
+    assert.deepEqual(F.keyAction({key: 'z', meta: true}, where, false), {act: 'undo'});
+    assert.deepEqual(F.keyAction({key: 'Z', meta: true, shift: true}, where, false), {act: 'redo'});
+    assert.deepEqual(F.keyAction({key: 'y', ctrl: true}, where, false), {act: 'redo'});
+  }
+  assert.equal(F.keyAction({key: 'z'}, 'page', false), null);
+});
+
+test('flushesFirst: requests that read the stored layout or move the token wait for the save', () => {
+  for (const p of ['/free/3/print', '/free/3/templates', '/free/3/upload', '/free/3/designs/12/remove']) assert.ok(F.flushesFirst(p), p);
+  for (const p of ['/free/3/rename', '/free/templates/4/delete', '/free/new', '/printer', '', undefined]) assert.ok(!F.flushesFirst(p), String(p));
 });
 
 test('newItem goes on top of what is already there', () => {

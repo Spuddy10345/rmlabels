@@ -142,17 +142,61 @@ function fitInto(design, box, grow) {
   return {...box, design: design.id, x: cx - w / 2, y: cy - h / 2, w, h, crop: {...NO_CROP}, border: {...box.border}};
 }
 
-// A new item for a piece of art: natural size, made smaller if it doesn't fit inside the margins, centred,
-// and moved 5 mm down and right for each item already there so they don't hide each other.
+// The first place, reading rows from the top-left at the snap step, where a w × h box inside the margins doesn't
+// overlap the turned box of anything already on that side (touching is fine). null if there is none.
+function freeSpot(w, h, layout, side) {
+  const m = layout.margins, step = layout.snap > 0 ? layout.snap : 1, eps = 1e-6;
+  const up = v => round(Math.ceil(v / step - eps) * step);
+  const boxes = layout.items.filter(it => it.side === side).map(rotatedBox);
+  const xMax = SHEET_W - m.r - w, yMax = SHEET_H - m.b - h;
+  for (let y = up(m.t); y <= yMax + eps; y = round(y + step)) {
+    for (let x = up(m.l); x <= xMax + eps; ) {
+      const hit = boxes.find(b => x < b.x1 - eps && x + w > b.x0 + eps && y < b.y1 - eps && y + h > b.y0 + eps);
+      if (!hit) return {x, y};
+      x = up(hit.x1);   // past what is in the way
+    }
+  }
+  return null;
+}
+
+// A new item for a piece of art: natural size, made smaller if it doesn't fit inside the margins, in the first free
+// spot on that side. With no room left: centred, moved 5 mm down and right for each item already there, and kept
+// inside the margins.
 function newItem(design, layout, existingCount, side = 'front') {
   const m = layout.margins, aw = SHEET_W - m.l - m.r, ah = SHEET_H - m.t - m.b;
   const k = Math.min(1, aw / design.w, ah / design.h);
   const w = Math.max(MIN_SIZE, design.w * k), h = Math.max(MIN_SIZE, design.h * k);
-  const step = 5 * (existingCount % 10);
   const z = layout.items.reduce((top, it) => Math.max(top, it.z), 0) + 1;
-  return {id: newId(), design: design.id, side,
-    x: round(m.l + (aw - w) / 2 + step), y: round(m.t + (ah - h) / 2 + step), w, h, rot: 0,
+  const step = 5 * (existingCount % 10);
+  const at = freeSpot(w, h, layout, side) || {
+    x: clamp(m.l + (aw - w) / 2 + step, m.l, Math.max(m.l, SHEET_W - m.r - w)),
+    y: clamp(m.t + (ah - h) / 2 + step, m.t, Math.max(m.t, SHEET_H - m.b - h))};
+  return {id: newId(), design: design.id, side, x: round(at.x), y: round(at.y), w, h, rot: 0,
     crop: {...NO_CROP}, border: {w: 0, color: '#000000'}, z};
+}
+
+// What a key press does. where: 'field' (typing in an input, select or textarea), 'editor' (focus is in the editor:
+// an item on the sheet, the inspector) or 'page' (anywhere else). Undo and redo work anywhere but a field; keys that
+// change the selected item need the focus in the editor, so an arrow key or Backspace elsewhere is never an edit.
+function keyAction(e, where, selected) {
+  if (where === 'field') return null;
+  const mod = !!(e.meta || e.ctrl), key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (mod && key === 'z') return {act: e.shift ? 'redo' : 'undo'};
+  if (mod && key === 'y') return {act: 'redo'};
+  if (where !== 'editor' || !selected) return null;
+  if (mod && key === 'd') return {act: 'duplicate'};
+  const step = e.shift ? 1 : 0.1;
+  const move = {ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step]}[key];
+  if (move && !mod && !e.alt) return {act: 'nudge', dx: move[0], dy: move[1]};
+  if ((key === 'Delete' || key === 'Backspace') && !mod) return {act: 'remove'};
+  if (key === 'Escape') return {act: 'deselect'};
+  return null;
+}
+
+// htmx requests that read the stored layout (printing, saving a template, removing artwork) or send back a new token
+// (uploading): the editor's unsaved changes go first.
+function flushesFirst(path) {
+  return /\/(print|templates|upload|designs\/\d+\/remove)$/.test(path || '');
 }
 
 // One crop edge set as a fraction, kept to 0–0.9 and so that at least 10% of the art shows across and down.
@@ -169,7 +213,7 @@ function tidy(it) {
 
 if (typeof module === 'object') {
   module.exports = {rotatedBox, snapValue, snapTargets, snapMove, resizeCorner, angleTo, snapAngle, artFrame, History,
-    fitInto, newItem, setCrop, tidy, tokenField};
+    fitInto, freeSpot, newItem, keyAction, flushesFirst, setCrop, tidy, tokenField};
 }
 
 // ── page ──────────────────────────────────────────────────────────────────────
@@ -255,6 +299,7 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
     if (it.id === sel && overlay && el.parentNode === sheet) {
       Object.assign(overlay.style, {left: el.style.left, top: el.style.top, width: el.style.width, height: el.style.height,
         transform: el.style.transform});
+      overlay.classList.toggle('ff-small', Math.min(it.w, it.h) * k < 80);   // touch: one handle, so the rest can be dragged
     }
   }
 
@@ -437,7 +482,7 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
   // Printing, saving a template and removing artwork all read the stored layout: send ours first, and don't go
   // ahead if that fails (the toast says why).
   document.body.addEventListener('htmx:confirm', e => {
-    if (!/\/(print|templates|designs\/\d+\/remove)$/.test(e.detail.path || '')) return;
+    if (!flushesFirst(e.detail.path)) return;
     if (!timer && !inflight && !dirty) return;
     e.preventDefault();
     flush().then(ok => { if (ok) e.detail.issueRequest(true); });
@@ -458,6 +503,12 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
 
   document.body.addEventListener('htmx:afterSettle', e => {
     if (e.target.id === 'free-designs' && readDesigns()) render();
+  });
+
+  // An upload or a print put a new token in #free-v while a save was on its way: whichever answer came last may
+  // describe an older state, so save once more for a token that matches both.
+  document.body.addEventListener('htmx:oobAfterSwap', e => {
+    if (e.target.id === 'free-v' && inflight) scheduleSave();
   });
 
   // ── editing ──
@@ -601,26 +652,19 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
   });
 
   document.addEventListener('keydown', e => {
-    if (e.target.closest && e.target.closest('input, select, textarea, [contenteditable]')) return;
     if (document.querySelector('dialog[open]')) return;
-    const mod = e.metaKey || e.ctrlKey, key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-    if (mod && key === 'z') { e.preventDefault(); restore(e.shiftKey ? hist.redo() : hist.undo()); return; }
-    if (mod && key === 'y') { e.preventDefault(); restore(hist.redo()); return; }
-    const it = current();
-    if (!it) return;
-    if (mod && key === 'd') { e.preventDefault(); duplicate(); return; }
-    const step = e.shiftKey ? 1 : 0.1;
-    const move = {ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step]}[key];
-    if (move && !mod && !e.altKey) {
-      e.preventDefault();
-      it.x += move[0]; it.y += move[1];
-      commit('nudge:' + it.id, false);
-    } else if ((key === 'Delete' || key === 'Backspace') && !mod) {
-      e.preventDefault();
-      remove();
-    } else if (key === 'Escape') {
-      select(null);
-    }
+    const at = document.activeElement, t = e.target.closest ? e.target : at;
+    const where = (t && t.closest && t.closest('input, select, textarea, [contenteditable]')) ? 'field'
+      : (at && host.contains(at)) ? 'editor' : 'page';
+    const a = keyAction({key: e.key, meta: e.metaKey, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey}, where, !!current());
+    if (!a) return;
+    if (a.act !== 'deselect') e.preventDefault();
+    if (a.act === 'undo') restore(hist.undo());
+    else if (a.act === 'redo') restore(hist.redo());
+    else if (a.act === 'duplicate') duplicate();
+    else if (a.act === 'remove') remove();
+    else if (a.act === 'deselect') select(null);
+    else if (a.act === 'nudge') { const it = current(); it.x += a.dx; it.y += a.dy; commit('nudge:' + it.id, false); }
   });
 
   // ── pointer: move, resize, turn, pinch ──
@@ -695,6 +739,8 @@ if (typeof document === 'object' && document.getElementById('ff-editor')) (() =>
   }
 
   if (window.ResizeObserver) {
+    const bar = $('free-status');   // fixed at the bottom on a phone: the page keeps room to scroll past it
+    new ResizeObserver(() => document.documentElement.style.setProperty('--ff-bar', bar.offsetHeight + 'px')).observe(bar);
     let width = 0;
     new ResizeObserver(() => {
       if (scroll.clientWidth !== width && !drag && !gesture) { width = scroll.clientWidth; render(); }
