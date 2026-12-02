@@ -12,6 +12,7 @@ function show(message) {
   x.type = 'button'; x.className = 'ghost small'; x.setAttribute('aria-label', 'Dismiss'); x.dataset.dismiss = '';
   x.textContent = '✕';
 }
+window.showToast = show;   // for page scripts that report errors themselves (freeform.js)
 
 document.addEventListener('click', e => {
   if (e.target.closest('[data-dismiss]')) toast().replaceChildren();

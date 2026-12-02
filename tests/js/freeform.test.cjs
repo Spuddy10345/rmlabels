@@ -1,0 +1,189 @@
+// Pure maths of the Freeform editor (rmlabels/web/static/freeform.js). Run: node --test tests/js/freeform.test.cjs
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const F = require(path.join(__dirname, '..', '..', 'rmlabels', 'web', 'static', 'freeform.js'));
+
+const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} is not ${b}`);
+const nearBox = (a, b, eps = 1e-9) => { for (const k of Object.keys(b)) near(a[k], b[k], eps); };
+const item = (o = {}) => ({id: 'a1', design: 1, side: 'front', x: 0, y: 0, w: 100, h: 50, rot: 0,
+  crop: {l: 0, t: 0, r: 0, b: 0}, border: {w: 0, color: '#000000'}, z: 1, ...o});
+const LAYOUT = {v: 1, margins: {t: 5, r: 5, b: 5, l: 5}, snap: 1, flip: 'long', marks: false, grow: false, items: []};
+
+// the corner of a (possibly turned) item, on the sheet: same maths as render._corners
+function corner(it, sx, sy) {
+  const cx = it.x + it.w / 2, cy = it.y + it.h / 2, a = it.rot * Math.PI / 180;
+  const u = sx * it.w / 2, v = sy * it.h / 2;
+  return [cx + u * Math.cos(a) - v * Math.sin(a), cy + u * Math.sin(a) + v * Math.cos(a)];
+}
+
+test('rotatedBox matches layout.rotated_bbox (the Task 1 cases)', () => {
+  assert.deepEqual(F.rotatedBox(item()), {x0: 0, y0: 0, x1: 100, y1: 50});
+  assert.deepEqual(F.rotatedBox(item({rot: 90})), {x0: 25, y0: -25, x1: 75, y1: 75});
+  const b = F.rotatedBox(item({rot: 45}));
+  near(b.x1 - b.x0, 150 / Math.SQRT2);
+  near((b.x0 + b.x1) / 2, 50); near((b.y0 + b.y1) / 2, 25);
+  assert.deepEqual(F.rotatedBox(item({rot: 180})), {x0: 0, y0: 0, x1: 100, y1: 50});
+  assert.deepEqual(F.rotatedBox(item({rot: 270})), {x0: 25, y0: -25, x1: 75, y1: 75});
+});
+
+test('snapValue rounds to the step; step 0 leaves it alone', () => {
+  assert.equal(F.snapValue(12.26, 0.5), 12.5);
+  assert.equal(F.snapValue(12.26, 0), 12.26);
+  assert.equal(F.snapValue(7.4, 5), 5);
+  assert.equal(F.snapValue(0.3, 0.1), 0.3);   // no float dust
+});
+
+test('snapMove snaps an edge within 2 mm of a line, not one 2.6 mm away', () => {
+  const targets = {x: [0, 5, 105, 205, 210], y: [0, 5, 148.5, 292, 297]};
+  const close = F.snapMove({x0: 6.4, y0: 50, x1: 26.4, y1: 70}, targets);
+  near(close.dx, -1.4); assert.equal(close.dy, 0);
+  assert.deepEqual(close.guides, [{axis: 'x', at: 5}]);
+  const far = F.snapMove({x0: 7.6, y0: 50, x1: 27.6, y1: 70}, targets);
+  assert.equal(far.dx, 0); assert.deepEqual(far.guides, []);
+});
+
+test('snapMove uses the centre and the nearest line on each axis', () => {
+  const s = F.snapMove({x0: 94, y0: 140, x1: 115, y1: 160}, {x: [105], y: [148.5, 160.5]});
+  near(s.dx, 0.5);   // centre 104.5 → 105
+  near(s.dy, 0.5);   // bottom 160 → 160.5 beats the middle 150 → 148.5
+  assert.deepEqual(s.guides, [{axis: 'x', at: 105}, {axis: 'y', at: 160.5}]);
+});
+
+test('snapTargets: sheet edges and centre, margins, and the other items on the same side', () => {
+  const lay = {...LAYOUT, items: [item({id: 'me'}), item({id: 'o', x: 50, y: 60, w: 20, h: 10}),
+    item({id: 'b', side: 'back', x: 33, y: 33})]};
+  const t = F.snapTargets(lay, 'front', 'me');
+  for (const x of [0, 5, 105, 205, 210, 50, 60, 70]) assert.ok(t.x.includes(x), `x ${x}`);
+  for (const y of [0, 5, 148.5, 292, 297, 60, 65, 70]) assert.ok(t.y.includes(y), `y ${y}`);
+  assert.ok(!t.x.includes(33) && !t.x.includes(100));   // not the back's item, not itself
+});
+
+test('resizeCorner se at 0° grows w and h by the delta', () => {
+  const r = F.resizeCorner(item({x: 10, y: 20, w: 40, h: 30}), 'se', 5, 7, false);
+  assert.deepEqual([r.x, r.y, r.w, r.h], [10, 20, 45, 37]);
+});
+
+test('resizeCorner at 90°: a screen move down grows the width', () => {
+  const it = item({x: 10, y: 20, w: 40, h: 30, rot: 90});
+  const r = F.resizeCorner(it, 'se', 0, 10, false);
+  near(r.w, 50); near(r.h, 30); assert.equal(r.rot, 90);
+});
+
+test('resizeCorner keeps the opposite corner where it was, at any angle', () => {
+  for (const rot of [0, 30, 90, 137, 270]) {
+    for (const [c, sx, sy] of [['se', -1, -1], ['nw', 1, 1], ['ne', -1, 1], ['sw', 1, -1]]) {
+      const it = item({x: 40, y: 60, w: 50, h: 30, rot});
+      const r = F.resizeCorner(it, c, 8, -3, false);
+      const [ax, ay] = corner(it, sx, sy), [bx, by] = corner(r, sx, sy);
+      near(ax, bx, 1e-9); near(ay, by, 1e-9);
+    }
+  }
+});
+
+test('resizeCorner with keepRatio keeps the shape; it never goes under the minimum', () => {
+  const r = F.resizeCorner(item({w: 40, h: 20}), 'se', 10, 0, true);
+  near(r.w / r.h, 2); near(r.w, 50);
+  const tiny = F.resizeCorner(item({w: 40, h: 20}), 'se', -100, -100, false);
+  assert.equal(tiny.w, 2); assert.equal(tiny.h, 2);
+  const tinyRatio = F.resizeCorner(item({w: 40, h: 20}), 'nw', 100, 100, true);
+  near(tinyRatio.w / tinyRatio.h, 2); assert.ok(tinyRatio.h >= 2);
+});
+
+test('angleTo: 0 straight above the centre, clockwise', () => {
+  near(F.angleTo(0, 0, 0, -10), 0);
+  near(F.angleTo(0, 0, 10, 0), 90);
+  near(F.angleTo(0, 0, 0, 10), 180);
+  near(F.angleTo(0, 0, -10, 0), 270);
+});
+
+test('snapAngle: 15° steps unless free, always in [0, 360)', () => {
+  assert.equal(F.snapAngle(37, false), 30);
+  assert.equal(F.snapAngle(37, true), 37);
+  assert.equal(F.snapAngle(-10, false), 345);
+  assert.equal(F.snapAngle(359, false), 0);
+  assert.equal(F.snapAngle(-90, true), 270);
+});
+
+test('artFrame: no crop, same shape: the art fills the box', () => {
+  assert.deepEqual(F.artFrame(100, 50, {l: 0, t: 0, r: 0, b: 0}, 60, 30), {w: 60, h: 30, left: 0, top: 0});
+});
+
+test('artFrame: cropping the left half shows the right half (cover-fit)', () => {
+  assert.deepEqual(F.artFrame(200, 100, {l: 0.5, t: 0, r: 0, b: 0}, 50, 50), {w: 100, h: 50, left: -50, top: 0});
+});
+
+test('artFrame: a wide art in a square box is centred and cropped at the sides (server cover_clip)', () => {
+  // clip = 100×100 centred in 200×100 → starts at x 50; ×0.5 for a 50 mm box
+  nearBox(F.artFrame(200, 100, {l: 0, t: 0, r: 0, b: 0}, 50, 50), {w: 100, h: 50, left: -25, top: 0});
+  // a tall clip after a top/bottom crop: 100×(100·0.6) region, box 50×20 (wider) → width wins
+  nearBox(F.artFrame(100, 100, {l: 0, t: 0.2, r: 0, b: 0.2}, 50, 20), {w: 50, h: 50, left: 0, top: -15});
+});
+
+test('History keeps the last 50 states and a push clears redo', () => {
+  const h = new F.History();
+  for (let n = 0; n < 60; n++) h.push({n});
+  let undos = 0, last;
+  for (let s; (s = h.undo()); ) { undos++; last = s; }
+  assert.equal(undos, 49); assert.equal(last.n, 10);
+  assert.equal(h.redo().n, 11);
+  h.push({n: 'new'});
+  assert.equal(h.redo(), null);
+  assert.equal(h.undo().n, 11);
+});
+
+test('History hands out copies, and a repeated tag replaces the top (nudges)', () => {
+  const h = new F.History();
+  const s = {a: [1]};
+  h.push(s); s.a.push(2);
+  h.push({a: [9]}, 'nudge:i1'); h.push({a: [10]}, 'nudge:i1'); h.push({a: [11]}, 'nudge:i1');
+  assert.deepEqual(h.undo(), {a: [1]});
+  assert.equal(h.undo(), null);
+  assert.deepEqual(h.redo(), {a: [11]});
+  h.reset({a: [0]});
+  assert.equal(h.undo(), null); assert.equal(h.redo(), null);
+});
+
+test('fitInto shrinks big art into the box, centred, keeping the turn and resetting the crop', () => {
+  const box = item({design: null, x: 10, y: 20, w: 50, h: 50, rot: 30, crop: {l: 0.2, t: 0, r: 0, b: 0},
+    border: {w: 1, color: '#ff0000'}, z: 4});
+  const r = F.fitInto({id: 7, w: 200, h: 100}, box, false);
+  assert.deepEqual([r.design, r.w, r.h, r.x, r.y], [7, 50, 25, 10, 32.5]);
+  assert.equal(r.rot, 30); assert.deepEqual(r.crop, {l: 0, t: 0, r: 0, b: 0});
+  assert.deepEqual([r.id, r.side, r.z, r.border], ['a1', 'front', 4, {w: 1, color: '#ff0000'}]);
+  assert.equal(box.design, null);   // the original is untouched
+});
+
+test('fitInto: smaller art keeps its size unless grow is on', () => {
+  const box = item({x: 0, y: 0, w: 50, h: 50});
+  const keep = F.fitInto({id: 2, w: 20, h: 10}, box, false);
+  assert.deepEqual([keep.w, keep.h, keep.x, keep.y], [20, 10, 15, 20]);
+  const grown = F.fitInto({id: 2, w: 20, h: 10}, box, true);
+  assert.deepEqual([grown.w, grown.h, grown.x, grown.y], [50, 25, 0, 12.5]);
+});
+
+test('newItem: natural size scaled into the margins, centred, cascaded 5 mm', () => {
+  const a = F.newItem({id: 3, w: 300, h: 300}, LAYOUT, 0);
+  assert.deepEqual([a.design, a.w, a.h, a.x, a.y, a.rot, a.side], [3, 200, 200, 5, 48.5, 0, 'front']);
+  assert.match(a.id, /^i[0-9a-z]+$/);
+  assert.deepEqual(a.crop, {l: 0, t: 0, r: 0, b: 0}); assert.deepEqual(a.border, {w: 0, color: '#000000'});
+  const b = F.newItem({id: 3, w: 40, h: 20}, LAYOUT, 2, 'back');
+  assert.deepEqual([b.w, b.h, b.x, b.y, b.side], [40, 20, 95, 148.5 - 10 + 10, 'back']);
+  assert.notEqual(a.id, F.newItem({id: 3, w: 300, h: 300}, LAYOUT, 0).id);
+});
+
+test('newItem goes on top of what is already there', () => {
+  const lay = {...LAYOUT, items: [item({z: 3}), item({id: 'b', z: 8})]};
+  assert.equal(F.newItem({id: 1, w: 10, h: 10}, lay, 2).z, 9);
+});
+
+test('setCrop keeps l + r and t + b at most 0.9', () => {
+  assert.deepEqual(F.setCrop({l: 0.5, t: 0, r: 0, b: 0}, 'r', 0.6), {l: 0.5, t: 0, r: 0.4, b: 0});
+  assert.deepEqual(F.setCrop({l: 0, t: 0, r: 0, b: 0}, 't', 1.2), {l: 0, t: 0.9, r: 0, b: 0});
+  assert.deepEqual(F.setCrop({l: 0, t: 0, r: 0, b: 0}, 'l', -1), {l: 0, t: 0, r: 0, b: 0});
+});
+
+test('tidy keeps an item inside the limits the server checks', () => {
+  const t = F.tidy(item({x: -700, y: 12.345678, w: 1, h: 900, rot: -30}));
+  assert.deepEqual([t.x, t.y, t.w, t.h, t.rot], [-600, 12.346, 2, 600, 330]);
+});

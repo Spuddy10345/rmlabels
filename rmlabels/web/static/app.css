@@ -273,3 +273,75 @@ input.plan-name { font-weight: 600; }
 .cuts { margin: 0; padding-left: 22px; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 18px; }
 .cuts li { padding: 1px 0; }
 .problem { color: var(--bad); font-weight: 600; margin: 0; }
+
+/* Freeform tab: the editor. The sheet is paper, so it stays white in dark mode; lengths are mm × the page's px per mm. */
+.ff-pick {
+  display: flex; gap: 12px; align-items: flex-start; text-align: left; background: none; border: 0; color: inherit;
+  padding: 0; min-height: 0; font-weight: 400; border-radius: 6px;
+}
+.ff-pick:hover:not(:disabled) { filter: none; background: var(--accent-soft); }
+.ff-pick .meta { display: flex; flex-direction: column; }
+.ff-bar { gap: 6px; }
+.ff-zoom { gap: 4px; }
+.ff-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (min-width: 1100px) { .ff-body { grid-template-columns: minmax(0, 1fr) 236px; } }
+.ff-scroll { overflow: auto; padding: 48px 14px 14px; background: var(--surface-2); border-radius: 6px; }
+.ff-sheet {
+  position: relative; background: #fff; box-shadow: 0 0 0 1px var(--border), 0 2px 8px rgba(16, 24, 40, .12);
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.ff-item { position: absolute; touch-action: none; cursor: move; transform-origin: 50% 50%; }
+.ff-item:focus { outline: none; }
+.ff-item:focus-visible { outline: 2px dashed var(--accent); outline-offset: 3px; }
+.ff-item[aria-pressed="true"]:focus-visible { outline: none; }   /* focus selects; the selection outline shows it */
+.ff-crop { position: absolute; inset: 0; overflow: hidden; }
+.ff-crop img { position: absolute; max-width: none; pointer-events: none; -webkit-user-drag: none; }
+.ff-empty { border: 1.5px dashed #808da3; background: rgba(128, 141, 163, .1); }
+.ff-text { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 2px; font-size: 12px; line-height: 1.2; color: #4a5568; }
+.ff-outline { position: absolute; border-style: solid; pointer-events: none; }
+.ff-margin, .ff-limit, .ff-guides, .ff-overlay { position: absolute; pointer-events: none; }
+.ff-margin { border: 1px dashed #3f7fd9; }
+.ff-limit { border: 1px dashed #d23c32; }
+.ff-guides { inset: 0; }
+.ff-guide { position: absolute; background: #e0218a; }
+.ff-guide.x { top: 0; bottom: 0; width: 1px; margin-left: -.5px; }
+.ff-guide.y { left: 0; right: 0; height: 1px; margin-top: -.5px; }
+.ff-ghost { position: absolute; inset: 0; opacity: .25; pointer-events: none; }
+.ff-ghost.long { transform: scaleX(-1); }
+.ff-ghost.short { transform: scaleY(-1); }
+.ff-ghost .ff-item { cursor: default; }
+.ff-overlay { outline: 1.5px solid #1c62eb; transform-origin: 50% 50%; }
+.ff-overlay[hidden] { display: none; }
+.ff-h, .ff-rot { position: absolute; pointer-events: auto; touch-action: none; display: grid; place-items: center; width: 24px; height: 24px; margin: -12px 0 0 -12px; }
+.ff-h::after { content: ""; width: 11px; height: 11px; background: #fff; border: 2px solid #1c62eb; border-radius: 2px; }
+.ff-h-nw { left: 0; top: 0; cursor: nwse-resize; }
+.ff-h-ne { left: 100%; top: 0; cursor: nesw-resize; }
+.ff-h-sw { left: 0; top: 100%; cursor: nesw-resize; }
+.ff-h-se { left: 100%; top: 100%; cursor: nwse-resize; }
+.ff-rot { left: 50%; top: -26px; cursor: grab; }
+.ff-rot::after { content: ""; width: 12px; height: 12px; border-radius: 50%; background: #1c62eb; border: 2px solid #fff; box-shadow: 0 0 0 1px #1c62eb; }
+.ff-rot::before { content: ""; position: absolute; left: 50%; top: 20px; height: 18px; margin-left: -.75px; border-left: 1.5px solid #1c62eb; }
+.ff-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ff-side p { margin: 0; }
+.ff-group { border: 1px solid var(--border); border-radius: 8px; margin: 0; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ff-group legend { font-weight: 600; padding: 0 4px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ff-group[hidden] { display: none; }
+.ff-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ff-grid .field input { width: 100%; min-width: 0; }
+.ff-turn { align-items: flex-end; }
+.ff-turn .field input { width: 100%; }
+.ff-check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.ff-check input { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+.field input[type="color"] { padding: 2px 4px; height: 36px; }
+#ff-note:empty, #ff-warnings:empty { display: none; }
+#ff-note, #ff-warnings { margin: 0; }
+@media (pointer: coarse) {
+  .ff-h, .ff-rot { width: 40px; height: 40px; margin: -20px 0 0 -20px; }
+  .ff-rot { top: -40px; }
+  .ff-rot::before { top: 28px; height: 32px; }
+  .ff-check { min-height: 44px; }
+}
+@media (max-width: 800px) {
+  #ff-warnings, #ff-note { scroll-margin-bottom: 200px; }
+  .main > .card:has(#ff-editor) { margin-bottom: 170px; }
+}

@@ -47,8 +47,79 @@
         <button type="button" role="tab" id="ff-tab-front" class="ghost small" data-side="front" aria-selected="true" aria-controls="ff-editor">Front</button>
         <button type="button" role="tab" id="ff-tab-back" class="ghost small" data-side="back" aria-selected="false" aria-controls="ff-editor">Back</button>
       </div>
-      <div id="ff-editor" role="tabpanel" data-pid="{{ plan.id }}" data-side="front"></div>
-      <ul id="ff-warnings" class="muted">{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+      <div id="ff-editor" role="tabpanel" aria-labelledby="ff-tab-front" data-pid="{{ plan.id }}" data-side="front">
+        <div class="row ff-bar">
+          <button type="button" id="ff-undo" class="ghost small" title="Undo (⌘Z)" disabled>Undo</button>
+          <button type="button" id="ff-redo" class="ghost small" title="Redo (⇧⌘Z)" disabled>Redo</button>
+          <span class="grow"></span>
+          <div class="row ff-zoom" role="group" aria-label="Zoom">
+            <button type="button" id="ff-zoom-out" class="ghost small" aria-label="Zoom out">−</button>
+            <button type="button" id="ff-zoom-fit" class="ghost small">Fit</button>
+            <button type="button" id="ff-zoom-in" class="ghost small" aria-label="Zoom in">+</button>
+          </div>
+          <button type="button" id="ff-preview" class="ghost small">Check print preview</button>
+        </div>
+        <div class="ff-body">
+          <div class="ff-scroll"><div id="ff-sheet" class="ff-sheet" role="group"></div></div>
+          <div class="ff-side">
+            <p id="ff-hint" class="muted">Tap artwork in the list to add it to this side. Tap something on the sheet to move, resize, turn or crop it; arrow keys nudge it.</p>
+            <fieldset id="ff-item" class="ff-group" hidden>
+              <legend id="ff-item-name">Selected</legend>
+              <div class="ff-grid">
+                <label class="field">x (mm)<input type="number" data-k="x" step="0.1" min="-600" max="600"></label>
+                <label class="field">y (mm)<input type="number" data-k="y" step="0.1" min="-600" max="600"></label>
+                <label class="field">Width (mm)<input type="number" data-k="w" step="0.1" min="2" max="600"></label>
+                <label class="field">Height (mm)<input type="number" data-k="h" step="0.1" min="2" max="600"></label>
+              </div>
+              <label class="ff-check"><input type="checkbox" data-k="ratio"> Keep its shape when resizing</label>
+              <div class="row ff-turn">
+                <label class="field grow">Turn (° clockwise)<input type="number" data-k="rot" step="1" min="-360" max="360"></label>
+                <button type="button" class="ghost small" data-act="rot-ccw" aria-label="Turn 90° anticlockwise">↺ 90°</button>
+                <button type="button" class="ghost small" data-act="rot-cw" aria-label="Turn 90° clockwise">↻ 90°</button>
+              </div>
+              <div class="ff-grid" role="group" aria-label="Crop, % of the artwork">
+                <label class="field">Crop left %<input type="number" data-k="crop-l" step="1" min="0" max="90"></label>
+                <label class="field">Crop right %<input type="number" data-k="crop-r" step="1" min="0" max="90"></label>
+                <label class="field">Crop top %<input type="number" data-k="crop-t" step="1" min="0" max="90"></label>
+                <label class="field">Crop bottom %<input type="number" data-k="crop-b" step="1" min="0" max="90"></label>
+              </div>
+              <div class="ff-grid">
+                <label class="field">Outline (mm)<input type="number" data-k="bw" step="0.1" min="0" max="10"></label>
+                <label class="field">Outline colour<input type="color" data-k="bc"></label>
+              </div>
+              <div class="row">
+                <button type="button" class="ghost small" data-act="backward">Send back</button>
+                <button type="button" class="ghost small" data-act="forward">Bring forward</button>
+                <button type="button" class="ghost small" data-act="duplicate" title="⌘D">Duplicate</button>
+                <button type="button" id="ff-remove" class="ghost small" data-arm="Tap again to remove">Remove</button>
+              </div>
+            </fieldset>
+            <fieldset id="ff-settings" class="ff-group">
+              <legend>Sheet</legend>
+              <div class="ff-grid" role="group" aria-label="Margins in mm">
+                <label class="field">Top margin (mm)<input type="number" data-k="m-t" step="0.5" min="3" max="50"></label>
+                <label class="field">Bottom margin (mm)<input type="number" data-k="m-b" step="0.5" min="3" max="50"></label>
+                <label class="field">Left margin (mm)<input type="number" data-k="m-l" step="0.5" min="3" max="50"></label>
+                <label class="field">Right margin (mm)<input type="number" data-k="m-r" step="0.5" min="3" max="50"></label>
+              </div>
+              <label class="field">Snap to a grid of
+                <select data-k="snap">
+                  <option value="0">Off</option><option value="0.5">0.5 mm</option><option value="1">1 mm</option>
+                  <option value="5">5 mm</option><option value="10">10 mm</option>
+                </select></label>
+              <label class="field">Turn the paper over the
+                <select data-k="flip">
+                  <option value="long">long edge (like a page)</option>
+                  <option value="short">short edge (like a calendar)</option>
+                </select></label>
+              <label class="ff-check"><input type="checkbox" data-k="marks"> Cut marks on the front</label>
+              <label class="ff-check"><input type="checkbox" data-k="grow"> Enlarge smaller artwork to fill the box</label>
+            </fieldset>
+          </div>
+        </div>
+        <p id="ff-note" class="muted" aria-live="polite"></p>
+      </div>
+      <ul id="ff-warnings" class="muted" aria-live="polite">{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul>
     </div>
 
     <section id="free-status" class="card actions" aria-live="polite">{% include "_free_status.html" %}</section>
@@ -64,8 +135,27 @@
 <script>
   // A note from using a template is shown once: take it out of the address so a reload doesn't repeat it.
   if (location.search.includes('note=')) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+  // Dropping or pasting a file anywhere on the page adds it as artwork (only dragged *files*: text dragging keeps working).
   const form = document.getElementById('upload'), input = document.getElementById('files');
+  const send = files => { if (!files.length) return; const dt = new DataTransfer();
+    for (const f of files) dt.items.add(f); input.files = dt.files; form.requestSubmit(); };
   input.addEventListener('change', () => form.requestSubmit());
   form.addEventListener('htmx:afterRequest', () => { input.value = ''; });
+  const hasFiles = ev => ev.dataTransfer && [...ev.dataTransfer.types].includes('Files');
+  let depth = 0;
+  document.addEventListener('dragenter', ev => { if (hasFiles(ev)) { ev.preventDefault(); if (depth++ === 0) form.classList.add('over'); } });
+  document.addEventListener('dragover', ev => { if (hasFiles(ev)) ev.preventDefault(); });
+  document.addEventListener('dragleave', ev => { if (hasFiles(ev) && --depth <= 0) { depth = 0; form.classList.remove('over'); } });
+  document.addEventListener('drop', ev => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault(); depth = 0; form.classList.remove('over');
+    send(ev.dataTransfer.files);
+  });
+  document.addEventListener('paste', ev => {
+    const files = [...ev.clipboardData.items].filter(i => i.kind === 'file').map(i => i.getAsFile());
+    if (files.length) { ev.preventDefault(); send(files.map((f, n) => new File([f], f.name && f.name !== 'image.png' ? f.name : `pasted-${Date.now()}-${n}.png`, {type: f.type}))); }
+  });
 </script>
+<script src="/static/vendor/interact.min.js" defer></script>
+<script src="/static/freeform.js" defer></script>
 {% endblock %}
