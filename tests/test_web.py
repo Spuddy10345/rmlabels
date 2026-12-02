@@ -15,6 +15,7 @@ def client(monkeypatch):
     core.write_next_position(0)
     printed = []
     monkeypatch.setattr(core, "print_sheet", lambda dest, **kw: printed.append((dest, kw)))
+    monkeypatch.setattr(core, "job_status", lambda job: ("unknown", ""))  # never ask the real CUPS from a test
     c = TestClient(web.app)
     c.printed = printed
     return c
@@ -1100,3 +1101,54 @@ def test_cross_origin_put_and_delete_refused_too(client):
     for method in ("put", "patch", "delete"):
         r = getattr(client, method)("/print", headers={"origin": "https://evil.example"})
         assert r.status_code == 403
+
+
+# ── History asks CUPS how unfinished prints went (CLI/Raycast prints never had a status chip watching them) ──
+def history_job(cups_job, state="sent", days_old=0):
+    with store.session() as db:
+        job = store.record_job(db, [], web.CONFIG["out_dir"] / "x.pdf", 1, 1, 1, True, cups_job=cups_job)
+        if state != "sent":
+            store.set_job_state(db, job, state)
+        if days_old:
+            db.execute("UPDATE jobs SET printed_at = datetime(printed_at, ?) WHERE id = ?", (f"-{days_old} days", job))
+            db.commit()
+        return job
+
+
+def job_state(job):
+    with store.session() as db:
+        return store.get_job(db, job)["state"]
+
+
+def test_history_updates_prints_that_finished_while_nobody_watched(cups):
+    job = history_job(9001)
+    cups.answer = ("done", "")
+    assert ">Finished<" in cups.client.get("/history").text
+    assert job_state(job) == "done" and 9001 in cups.asked
+    cups.asked.clear()
+    cups.client.get("/history")
+    assert 9001 not in cups.asked                          # a finished print is never asked about again
+
+
+def test_history_leaves_finished_and_undone_prints_alone(cups):
+    history_job(9002, "undone")
+    history_job(9003, "failed")
+    cups.answer = ("done", "")
+    cups.client.get("/history")
+    assert 9002 not in cups.asked and 9003 not in cups.asked
+
+
+def test_history_stops_asking_once_cups_cannot_say(cups):
+    history_job(9004)
+    history_job(9005)                                      # newest first: asked about first
+    cups.answer = ("unknown", "")
+    cups.asked.clear()
+    cups.client.get("/history")
+    assert cups.asked == [9005]                            # one slow answer per visit at most, not one per print
+
+
+def test_old_prints_cups_never_confirmed_say_so_rather_than_sent(cups):
+    job = history_job(9006, days_old=3)
+    cups.answer = ("unknown", "")
+    h = cups.client.get("/history").text
+    assert ">Status unknown<" in h and job_state(job) == "sent"   # shown as unknown, but nothing invented in the DB

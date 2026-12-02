@@ -666,10 +666,40 @@ def check_mail(request: Request, o: dict = Depends(controls_form)):
     return panel(request, **o, message=msg, error=err)
 
 
+UNTRACKED_AFTER = dt.timedelta(days=1)  # an unfinished print older than this that CUPS can't confirm shows "Status unknown"
+
+
+def refresh_states(db, jobs) -> dict[int, str]:
+    """Ask CUPS how this page's unfinished prints went: {job id: state}. Prints from the CLI/Raycast, or any print nobody
+    watched in the browser, would otherwise say "Sent" for ever. A finished print is stored and never asked about again.
+    Stops at the first print CUPS can't answer for (CUPS down, or the job long forgotten), so a visit costs one slow answer."""
+    states = {}
+    for job in jobs:
+        state = job["state"] or "sent"
+        if not job["cups_job"] or state in core.FINAL_STATES | {"undone"}:
+            continue
+        seen, _ = core.job_status(job["cups_job"])
+        if seen == "unknown":
+            break
+        states[job["id"]] = seen
+        if seen != state:
+            store.set_job_state(db, job["id"], seen)
+    return states
+
+
+def history_label(job, state: str | None) -> str:
+    state = state or "sent"
+    if (state not in core.FINAL_STATES | {"undone"}
+            and dt.datetime.now() - dt.datetime.fromisoformat(job["printed_at"]) > UNTRACKED_AFTER):
+        return "Status unknown"
+    return JOB_STATE_LABEL.get(state, "Sent")
+
+
 @app.get("/history", response_class=HTMLResponse)
 def history(request: Request, before: int | None = None, db: sqlite3.Connection = Depends(get_db)):
     page = store.history(db, HISTORY_PAGE + 1, before)  # one extra, to know whether there are older prints
-    jobs = [(j, items, friendly(j["printed_at"]), JOB_STATE_LABEL.get(j["state"] or "sent", "Sent")) for j, items in page[:HISTORY_PAGE]]
+    states = refresh_states(db, [j for j, _ in page[:HISTORY_PAGE]])
+    jobs = [(j, items, friendly(j["printed_at"]), history_label(j, states.get(j["id"], j["state"]))) for j, items in page[:HISTORY_PAGE]]
     ids = sorted({j["plan_id"] for j, *_ in jobs if j["plan_id"]})
     names = {r["id"]: (r["name"], r["mode"]) for r in db.execute(
         f"SELECT id, name, mode FROM plans WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
