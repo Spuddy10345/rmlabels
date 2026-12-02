@@ -6,7 +6,7 @@ import pytest
 from rmlabels.layout import (FREE_SNAPS, MAX_ITEMS, FreeLayout, PlanError, crop_clip, free_warnings, rotated_bbox)
 
 SAMPLE = {
-    "v": 1, "margins": {"t": 5, "r": 6, "b": 7, "l": 8}, "snap": 0.5, "flip": "short", "marks": True,
+    "v": 1, "margins": {"t": 5, "r": 6, "b": 7, "l": 8}, "snap": 0.5, "flip": "short", "marks": True, "grow": False,
     "items": [
         {"id": "a1", "design": 12, "side": "front", "x": 10, "y": 12.5, "w": 60, "h": 40, "rot": 30,
          "crop": {"l": 0.1, "t": 0.2, "r": 0.3, "b": 0.05}, "border": {"w": 1.5, "color": "#ff8800"}, "z": 2},
@@ -29,9 +29,22 @@ def test_round_trip_keeps_every_field():
     assert FreeLayout.from_dict(copy.deepcopy(SAMPLE)).to_dict() == SAMPLE
 
 
+def test_round_trip_keeps_grow():
+    d = {**copy.deepcopy(SAMPLE), "grow": True}
+    lay = FreeLayout.from_dict(d)
+    assert lay.grow is True and lay.to_dict() == d
+
+
+def test_a_layout_saved_before_grow_existed_still_loads():
+    d = copy.deepcopy(SAMPLE)
+    del d["grow"]
+    lay = FreeLayout.from_dict(d)
+    assert lay.grow is False and lay.to_dict()["grow"] is False
+
+
 def test_default_layout_is_valid_and_round_trips():
     d = FreeLayout.default()
-    assert (d.margins, d.snap, d.flip, d.marks, d.items) == ((5.0,) * 4, 1.0, "long", False, ())
+    assert (d.margins, d.snap, d.flip, d.marks, d.grow, d.items) == ((5.0,) * 4, 1.0, "long", False, False, ())
     assert FreeLayout.from_dict(d.to_dict()) == d
 
 
@@ -56,6 +69,8 @@ def test_rotation_is_normalised(given, want):
     ("string snap", lambda d: d.update(snap="1")),
     ("bad flip", lambda d: d.update(flip="up")),
     ("marks not a bool", lambda d: d.update(marks="yes")),
+    ("grow not a bool", lambda d: d.update(grow="yes")),
+    ("grow null", lambda d: d.update(grow=None)),
     ("margin too small", lambda d: d["margins"].update(t=2)),
     ("margin missing", lambda d: d["margins"].pop("l")),
     ("margins not an object", lambda d: d.update(margins=[5, 5, 5, 5])),

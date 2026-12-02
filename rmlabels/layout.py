@@ -227,6 +227,7 @@ class FreeLayout:
     flip: str
     marks: bool
     items: tuple[FreeItem, ...]
+    grow: bool = False    # filling a box with smaller artwork enlarges it to fit (the editor's choice; never changes a print)
 
     @classmethod
     def default(cls) -> FreeLayout:
@@ -235,7 +236,7 @@ class FreeLayout:
     def to_dict(self) -> dict:
         t, r, b, l = self.margins
         return {"v": 1, "margins": {"t": t, "r": r, "b": b, "l": l}, "snap": self.snap, "flip": self.flip,
-                "marks": self.marks,
+                "marks": self.marks, "grow": self.grow,
                 "items": [{"id": i.id, "design": i.design, "side": i.side, "x": i.x, "y": i.y, "w": i.w, "h": i.h,
                            "rot": i.rot, "crop": dict(zip("ltrb", i.crop)),
                            "border": {"w": i.border_w, "color": i.border_color}, "z": i.z} for i in self.items]}
@@ -259,6 +260,9 @@ class FreeLayout:
         marks = d.get("marks")
         if not isinstance(marks, bool):
             raise PlanError("Marks must be on or off.")
+        grow = d.get("grow", False)   # optional: layouts and templates saved before it existed don't have it
+        if not isinstance(grow, bool):
+            raise PlanError("Enlarging smaller artwork must be on or off.")
         raw = d.get("items")
         if not isinstance(raw, list):
             raise PlanError("The layout has no list of items.")
@@ -271,7 +275,7 @@ class FreeLayout:
                 raise PlanError(f"Item {item.id}: another item has the same id.")
             seen.add(item.id)
             items.append(item)
-        return cls(margins=margins, snap=snap, flip=flip, marks=marks, items=tuple(items))
+        return cls(margins=margins, snap=snap, flip=flip, marks=marks, items=tuple(items), grow=grow)
 
 
 def _obj(v, what: str) -> dict:
