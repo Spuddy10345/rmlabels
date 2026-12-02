@@ -7,6 +7,7 @@ a message fit to show them; nothing is silently clamped.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import asdict, dataclass
 
 SHEET_W, SHEET_H = 210.0, 297.0
@@ -32,7 +33,7 @@ def number(value, name: str, lo: float, hi: float, default: float | None = None)
         return default
     try:
         n = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # OverflowError: an integer too big for a float
         raise PlanError(f"{name} must be a number.") from None
     if not math.isfinite(n):
         raise PlanError(f"{name} must be a number.")
@@ -193,3 +194,170 @@ def cut_lines(g: Grid) -> list[dict]:
     where to cut, measured from the sheet's left (vertical) or top (horizontal) edge."""
     return ([{"n": i + 1, "axis": "vertical", "at": round(x, 1)} for i, x in enumerate(g.cuts_x)]
             + [{"n": len(g.cuts_x) + i + 1, "axis": "horizontal", "at": round(y, 1)} for i, y in enumerate(g.cuts_y)])
+
+
+# ── Freeform ──────────────────────────────────────────────────────────────────
+FREE_SNAPS = (0.0, 0.5, 1.0, 5.0, 10.0)   # mm; 0 = no snapping
+MAX_ITEMS = 200
+MAX_LAYOUT_BYTES = 256 * 1024             # enforced by the web layer before it parses
+_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
+_COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+@dataclass(frozen=True)
+class FreeItem:
+    id: str
+    design: int | None        # None = an empty placeholder box: positions a template, never printed
+    side: str                 # "front" or "back"
+    x: float                  # the unrotated box, mm from the sheet's top-left
+    y: float
+    w: float
+    h: float
+    rot: float                # degrees clockwise about the box centre, [0, 360)
+    crop: tuple[float, float, float, float]   # l, t, r, b as fractions of the art page
+    border_w: float
+    border_color: str
+    z: int                    # draw order is (z, list order)
+
+
+@dataclass(frozen=True)
+class FreeLayout:
+    margins: tuple[float, float, float, float]   # t, r, b, l: where the editor says "keep clear", not a hard limit
+    snap: float
+    flip: str
+    marks: bool
+    items: tuple[FreeItem, ...]
+    grow: bool = False    # filling a box with smaller artwork enlarges it to fit (the editor's choice; never changes a print)
+
+    @classmethod
+    def default(cls) -> FreeLayout:
+        return cls(margins=(5.0, 5.0, 5.0, 5.0), snap=1.0, flip="long", marks=False, items=())
+
+    def to_dict(self) -> dict:
+        t, r, b, l = self.margins
+        return {"v": 1, "margins": {"t": t, "r": r, "b": b, "l": l}, "snap": self.snap, "flip": self.flip,
+                "marks": self.marks, "grow": self.grow,
+                "items": [{"id": i.id, "design": i.design, "side": i.side, "x": i.x, "y": i.y, "w": i.w, "h": i.h,
+                           "rot": i.rot, "crop": dict(zip("ltrb", i.crop)),
+                           "border": {"w": i.border_w, "color": i.border_color}, "z": i.z} for i in self.items]}
+
+    @classmethod
+    def from_dict(cls, d: dict, design_ids: set[int] | None = None) -> FreeLayout:
+        """Check a layout that arrived as JSON. Raises PlanError (never anything else) for any bad input;
+        out-of-range values are rejected, not clamped. design_ids=None skips the check that designs exist."""
+        d = _obj(d, "The layout")
+        if d.get("v") != 1:
+            raise PlanError("This layout is from a version of rmlabels this one doesn't understand.")
+        m = _obj(d.get("margins"), "The margins")
+        margins = tuple(_num(m.get(k), f"The {name} margin", MIN_MARGIN, 50.0)
+                        for k, name in (("t", "top"), ("r", "right"), ("b", "bottom"), ("l", "left")))
+        snap = _num(d.get("snap"), "Snap", 0.0, 10.0)
+        if snap not in FREE_SNAPS:
+            raise PlanError("Snap must be off, 0.5, 1, 5 or 10 mm.")
+        flip = d.get("flip")
+        if flip not in ("long", "short"):
+            raise PlanError("That isn't a way of turning the paper over.")
+        marks = d.get("marks")
+        if not isinstance(marks, bool):
+            raise PlanError("Marks must be on or off.")
+        grow = d.get("grow", False)   # optional: layouts and templates saved before it existed don't have it
+        if not isinstance(grow, bool):
+            raise PlanError("Enlarging smaller artwork must be on or off.")
+        raw = d.get("items")
+        if not isinstance(raw, list):
+            raise PlanError("The layout has no list of items.")
+        if len(raw) > MAX_ITEMS:
+            raise PlanError(f"A layout can have at most {MAX_ITEMS} items.")
+        items, seen = [], set()
+        for n, r in enumerate(raw, 1):
+            item = _free_item(r, n, design_ids)
+            if item.id in seen:
+                raise PlanError(f"Item {item.id}: another item has the same id.")
+            seen.add(item.id)
+            items.append(item)
+        return cls(margins=margins, snap=snap, flip=flip, marks=marks, items=tuple(items), grow=grow)
+
+
+def _obj(v, what: str) -> dict:
+    if not isinstance(v, dict):
+        raise PlanError(f"{what} isn't valid.")
+    return v
+
+
+def _num(v, name: str, lo: float, hi: float) -> float:
+    # JSON numbers only: number() would also take "12" and True, which means a client bug rather than a typed value
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise PlanError(f"{name} must be a number.")
+    return number(v, name, lo, hi)
+
+
+def _free_item(r, n: int, design_ids: set[int] | None) -> FreeItem:
+    r = _obj(r, f"Item {n}")
+    iid = r.get("id")
+    if not isinstance(iid, str) or not _ID_RE.fullmatch(iid):
+        raise PlanError(f"Item {n}: the id must be 1 to 32 letters, numbers, - or _.")
+    p = f"Item {iid}: "
+    design = r.get("design", ...)
+    if design is ...:
+        raise PlanError(p + "design is needed.")
+    if design is not None:
+        if isinstance(design, bool) or not isinstance(design, int):
+            raise PlanError(p + "design must be a design number.")
+        if design_ids is not None and design not in design_ids:
+            raise PlanError(p + "that design isn't in this plan.")
+    side = r.get("side")
+    if side not in ("front", "back"):
+        raise PlanError(p + "side must be front or back.")
+    x, y = _num(r.get("x"), p + "x", -600.0, 600.0), _num(r.get("y"), p + "y", -600.0, 600.0)
+    w, h = _num(r.get("w"), p + "width", 2.0, 600.0), _num(r.get("h"), p + "height", 2.0, 600.0)
+    rot = _num(r.get("rot", 0), p + "rotation", -36000.0, 36000.0) % 360.0
+    c = _obj(r.get("crop", {}), p + "crop")
+    crop = tuple(_num(c.get(k, 0), p + f"crop {name}", 0.0, 0.9)
+                 for k, name in (("l", "left"), ("t", "top"), ("r", "right"), ("b", "bottom")))
+    if crop[0] + crop[2] > 0.9 + EPS or crop[1] + crop[3] > 0.9 + EPS:
+        raise PlanError(p + "crop must leave at least 10% of the art showing.")
+    b = _obj(r.get("border", {}), p + "border")
+    border_w = _num(b.get("w", 0), p + "border width", 0.0, 10.0)
+    color = b.get("color", "#000000")
+    if not isinstance(color, str) or not _COLOR_RE.fullmatch(color):
+        raise PlanError(p + "border colour must look like #rrggbb.")
+    z = r.get("z", 0)
+    if isinstance(z, bool) or not isinstance(z, int) or abs(z) > 100000:
+        raise PlanError(p + "z must be a whole number.")
+    return FreeItem(id=iid, design=design, side=side, x=x, y=y, w=w, h=h, rot=rot, crop=crop,
+                    border_w=border_w, border_color=color.lower(), z=z)
+
+
+def rotated_bbox(x: float, y: float, w: float, h: float, rot: float) -> tuple[float, float, float, float]:
+    """The box that holds (x, y, w, h) once turned `rot`° about its own centre: (x0, y0, x1, y1)."""
+    if rot % 90 == 0:   # exact at the right angles, so 90° swaps width and height with no float dust
+        c, s = (1.0, 0.0, -1.0, 0.0)[int(rot // 90) % 4], (0.0, 1.0, 0.0, -1.0)[int(rot // 90) % 4]
+    else:
+        c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
+    hw, hh = (abs(w * c) + abs(h * s)) / 2, (abs(w * s) + abs(h * c)) / 2
+    cx, cy = x + w / 2, y + h / 2
+    return cx - hw, cy - hh, cx + hw, cy + hh
+
+
+def crop_clip(page_w: float, page_h: float, crop: tuple) -> tuple[float, float, float, float]:
+    """The part of an art page that is left after cropping l, t, r, b (fractions), in the page's own units."""
+    l, t, r, b = crop
+    return page_w * l, page_h * t, page_w - page_w * r, page_h - page_h * b
+
+
+def free_warnings(lay: FreeLayout, names: dict[int, str]) -> list[str]:
+    """Things worth knowing before printing, worst case only: one line per item, then a count of empty boxes."""
+    mt, mr, mb, ml = lay.margins
+    out, empty = [], 0
+    for it in lay.items:
+        name = "An empty box" if it.design is None else names.get(it.design, f"Design {it.design}")
+        empty += it.design is None
+        x0, y0, x1, y1 = rotated_bbox(it.x, it.y, it.w, it.h, it.rot)
+        if (x0 < MIN_MARGIN - EPS or y0 < MIN_MARGIN - EPS
+                or x1 > SHEET_W - MIN_MARGIN + EPS or y1 > SHEET_H - MIN_MARGIN + EPS):
+            out.append(f"{name} will be cut off: the printer can't print within {MIN_MARGIN:g} mm of the paper's edge.")
+        elif x0 < ml - EPS or y0 < mt - EPS or x1 > SHEET_W - mr + EPS or y1 > SHEET_H - mb + EPS:
+            out.append(f"{name} goes past the margins.")
+    if empty:
+        out.append(f"{empty} empty box(es) won't print.")
+    return out

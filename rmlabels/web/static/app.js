@@ -1,17 +1,26 @@
 // Feedback for everything htmx can't report by itself: network failures, timeouts, dismissing and fading the toast.
 const toast = () => document.getElementById('toast');
 
-function show(message) {
+// action: an optional {label, run, primary} button beside the message (freeform.js offers Reload this way; primary: the
+// way forward, drawn filled, since a home-screen app has no reload button of its own). kind: a name for this message.
+function show(message, action, kind) {
   const el = toast();
   el.replaceChildren();
   const box = el.appendChild(document.createElement('div'));
   box.className = 'flash error'; box.setAttribute('role', 'alert');
+  if (kind) box.dataset.kind = kind;   // so the page can take it away again once the problem is over
   const text = box.appendChild(document.createElement('span'));
   text.className = 'grow'; text.textContent = message;
+  if (action) {
+    const b = box.appendChild(document.createElement('button'));
+    b.type = 'button'; b.className = action.primary ? 'go small' : 'ghost small'; b.textContent = action.label;
+    b.addEventListener('click', action.run);
+  }
   const x = box.appendChild(document.createElement('button'));
   x.type = 'button'; x.className = 'ghost small'; x.setAttribute('aria-label', 'Dismiss'); x.dataset.dismiss = '';
   x.textContent = '✕';
 }
+window.showToast = show;   // for page scripts that report errors themselves (freeform.js)
 
 document.addEventListener('click', e => {
   if (e.target.closest('[data-dismiss]')) toast().replaceChildren();
@@ -28,9 +37,9 @@ document.body.addEventListener('htmx:beforeSwap', e => {
   show('The server returned an error. If you were printing, look at History and the printer before trying again.');
 });
 
-// Successes fade after a few seconds; errors stay until dismissed.
+// Successes fade after a few seconds; errors and hints stay until dismissed.
 document.body.addEventListener('htmx:afterSettle', () => {
-  const flash = toast().querySelector('.flash:not(.error):not([data-timed])');
+  const flash = toast().querySelector('.flash:not(.error):not(.info):not([data-timed])');
   // a toast offering Undo stays longer: nobody reaches for it within six seconds
   if (flash) { flash.dataset.timed = ''; setTimeout(() => flash.remove(), flash.querySelector('[hx-post]') ? 15000 : 6000); }
 });

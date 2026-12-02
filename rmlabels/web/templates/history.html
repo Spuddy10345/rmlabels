@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}History · Labels{% endblock %}
+{% block toast %}{% include "_notes.html" %}{% endblock %}
 {% block content %}
 <div class="narrow">
   <h1 class="sr-only">Print history</h1>
@@ -10,14 +11,14 @@
       <b class="grow">{{ when }}</b>
       <span class="badge {{ 'bad' if state in ('Failed', 'Cancelled', 'Needs attention') }}">{{ state }}</span>
       {% if job.plan_id %}
-      {% set plan = plan_names.get(job.plan_id) %}
-      <span class="muted">{{ job.labels }} card{{ 's' if job.labels != 1 }} · {{ job.side or 'sheet' }}</span>
+      {% set plan = plan_names.get(job.plan_id) %}{% set mode = 'free' if plan and plan[1] == 'free' else 'cards' %}
+      <span class="muted">{{ job.labels }} {{ 'item' if mode == 'free' else 'card' }}{{ 's' if job.labels != 1 }} · {{ job.side or 'sheet' }}</span>
       {% else %}
       <span class="muted">{{ job.labels }} label{{ 's' if job.labels != 1 }} · {{ job.sheets }} sheet{{ 's' if job.sheets != 1 }} · from {{ job.start }}{{ ' · black' if job.mono }}</span>
       {% endif %}
     </div>
     {% if job.plan_id %}
-    <p class="muted plan-line">{{ 'Cards' }}: {% if plan %}<a href="/cards/{{ job.plan_id }}">{{ plan[0] }}</a>{% else %}a plan that has since been put away{% endif %}</p>
+    <p class="muted plan-line">{{ 'Freeform' if mode == 'free' else 'Cards' }}: {% if plan and not plan[2] %}<a href="/{{ mode }}/{{ job.plan_id }}">{{ plan[0] }}</a>{% elif plan %}{{ plan[0] }}, since put away{% else %}a plan that has since been put away{% endif %}</p>
     {% endif %}
     <ul class="queue">
       {% for it in items %}
@@ -35,14 +36,30 @@
       <button type="button" class="ghost" data-arm="Tap again to forget this print"
               hx-post="/history/{{ job.id }}/delete" hx-trigger="armed" hx-target="closest form" hx-swap="outerHTML"
               title="Removes it from this list only; the sheet PDF stays in your sheets folder">Forget</button>
+    </div>
+    <div class="row reopen">
       {% if job.plan_id %}
-      {% if plan %}<a class="button grow" href="/cards/{{ job.plan_id }}">Open the plan</a>{% endif %}
+      {% set other = 'Cards' if mode == 'free' else 'Freeform' %}
+      {% if plan and not plan[2] %}<a class="button grow" href="/{{ mode }}/{{ job.plan_id }}">Open the plan</a>
+      {% else %}<button type="button" class="grow" disabled>Plan put away</button>{% endif %}
+      {% if plan %}<button type="submit" class="ghost grow" formaction="/history/{{ job.id }}/copy"
+              title="Starts a new {{ other }} plan with this plan's artwork. This plan stays as it is.">Copy to {{ other }}</button>{% endif %}
       {% else %}
-      <button type="submit" class="grow" title="Adds the ticked labels back to the queue. Nothing prints until you press Print.">Print again</button>
+      <button type="submit" class="grow" title="Adds the ticked labels back to the queue. Nothing prints until you press Print.">Open again in Labels</button>
+      <button type="submit" class="ghost grow" formaction="/history/{{ job.id }}/open/free"
+              title="Starts a new Freeform plan with the ticked files, one piece of artwork per page. Text labels are left out.">Open in Freeform</button>
+      <button type="submit" class="ghost grow" formaction="/history/{{ job.id }}/open/cards"
+              title="Starts a new Cards plan with the ticked files. A two-page PDF becomes one card, front and back.">Open in Cards</button>
       {% endif %}
     </div>
   </form>
   {% endfor %}
   {% if older %}<a class="button ghost" href="/history?before={{ older }}">Older prints</a>{% endif %}
 </div>
+{% endblock %}
+{% block scripts %}
+<script>
+  // A note is shown once: take it out of the address so a reload doesn't repeat it.
+  if (/[?&](note|info)=/.test(location.search)) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+</script>
 {% endblock %}

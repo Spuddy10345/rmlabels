@@ -261,6 +261,91 @@ def test_new_plan_and_putting_one_away(client):
     assert plans.get(store.connect(), pid)["name"] == "Alice & Bob"
 
 
+def print_front(client, pid) -> int:
+    client.post(f"/cards/{pid}/print", data={"side": "front", "v": v_of(client, pid)})
+    return store.latest_job(store.connect())["id"]
+
+
+def history_cards(client) -> dict[int, str]:
+    """Each print on the History page: {job id: its card's HTML}."""
+    h = client.get("/history").text
+    return {int(m.group(1)): m.group(0) for m in re.finditer(r'<form class="card".*?/history/(\d+)/sheet\.pdf.*?</form>', h, re.DOTALL)}
+
+
+def test_card_print_copies_to_freeform(client):
+    from rmlabels.layout import FreeLayout
+    pid, _ = add(client)                                                               # alice: front and back
+    add(client, "bob.pdf", card_pdf((0, 0, 1), None), path=f"/cards/{pid}")             # bob: front only
+    job = print_front(client, pid)
+    db = store.connect()
+    source, theirs = plans.get(db, pid), plans.designs(db, pid)
+    r = client.post(f"/history/{job}/copy", follow_redirects=False)
+    assert r.status_code == 303
+    m = re.fullmatch(r"/free/(\d+)\?info=(.*)", r.headers["location"])          # a hint only: nothing was left out
+    new = int(m.group(1))
+    plan = plans.get(db, new)
+    assert plan["mode"] == "free" and plan["params"] == FreeLayout.default().to_dict() and plan["name"] == source["name"]
+    alice, bob = theirs
+    assert [(d["name"], d["front_path"], d["front_index"], d["back_path"]) for d in plans.designs(db, new)] == [
+        ("alice", alice["front_path"], 0, None), ("alice (back)", alice["back_path"], 1, None),
+        ("bob", bob["front_path"], 0, None)]                                         # the same files, shared not copied
+    assert "Tap each artwork to put it on the sheet." in client.get(r.headers["location"]).text
+    assert plans.get(db, pid) == source and plans.designs(db, pid) == theirs           # the Cards plan is untouched
+
+
+def test_copy_to_freeform_takes_the_shared_back(client):
+    from pathlib import Path
+    from urllib.parse import unquote
+    pid, _ = add(client, "carol.pdf", card_pdf((0.9, 0.5, 0.1), None))
+    client.post(f"/cards/{pid}/back", files={"file": ("crest.pdf", card_pdf((0.2, 0.7, 0.6), None), "application/pdf")})
+    job = print_front(client, pid)
+    db = store.connect()
+    shared = plans.get(db, pid)["params"]["shared_back"]
+    r = client.post(f"/history/{job}/copy", follow_redirects=False)
+    new = int(re.match(r"/free/(\d+)", r.headers["location"]).group(1))
+    assert "note=" not in r.headers["location"]
+    assert [(d["name"], d["front_path"], d["front_index"]) for d in plans.designs(db, new)] == [
+        ("carol", plans.designs(db, pid)[0]["front_path"], 0), ("crest (shared back)", shared["path"], 0)]
+    Path(shared["path"]).unlink()                                                      # its file has gone
+    r = client.post(f"/history/{job}/copy", follow_redirects=False)
+    assert "Skipped crest (shared back): file missing." in unquote(r.headers["location"])
+    new = int(re.match(r"/free/(\d+)", r.headers["location"]).group(1))
+    assert [d["name"] for d in plans.designs(db, new)] == ["carol"]
+
+
+def test_copy_of_a_plan_whose_files_are_gone_makes_nothing(client):
+    from pathlib import Path
+    pid, _ = add(client, "gone.pdf", card_pdf((0.1, 0.2, 0.3), (0.3, 0.2, 0.1)))
+    job = print_front(client, pid)
+    db = store.connect()
+    Path(plans.designs(db, pid)[0]["front_path"]).unlink()
+    count = db.execute("SELECT COUNT(*) FROM plans").fetchone()[0]
+    r = client.post(f"/history/{job}/copy", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/history?note=")
+    assert db.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == count
+    assert "Nothing to copy to Freeform" in client.get(r.headers["location"]).text
+    assert client.post("/history/99999/copy", follow_redirects=False).status_code == 404
+
+
+def test_history_buttons_match_the_source(client):
+    with store.session() as db:
+        item = store.add_text(db, "FRAGILE", "upload")
+        labels = store.record_job(db, [item], web.CONFIG["out_dir"] / "x.pdf", 1, 1, 1, False)
+    pid, _ = add(client)
+    cards = print_front(client, pid)
+    shown = history_cards(client)
+    label_card, plan_card = shown[labels], shown[cards]
+    for text in ("Open again in Labels", "Open in Freeform", "Open in Cards"):
+        assert text in label_card and text not in plan_card
+    assert f'formaction="/history/{labels}/open/free"' in label_card and f'formaction="/history/{labels}/open/cards"' in label_card
+    assert "Open the plan" in plan_card and f'href="/cards/{pid}"' in plan_card and "Copy to Freeform" in plan_card
+    assert "Copy to Cards" not in plan_card and "Copy to" not in label_card
+    client.post(f"/cards/{pid}/archive")                                               # put away: says so, can't be opened
+    plan_card = history_cards(client)[cards]
+    assert f'href="/cards/{pid}"' not in plan_card and "put away" in plan_card and "disabled" in plan_card
+    assert "Copy to Freeform" in plan_card                                             # but its artwork can still be copied
+
+
 def test_registration_tests_print_on_plain_paper_and_are_not_part_of_the_plan(client):
     pid, _ = add(client)
     r = client.post(f"/cards/{pid}/calibrate", data={"side": "front"})

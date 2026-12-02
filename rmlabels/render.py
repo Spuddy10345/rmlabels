@@ -6,12 +6,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import math
 import pymupdf
 
 from . import layout
 from .core import MM
 from .inputs import art_to_pdf, open_source
-from .layout import CardParams, Grid, SHEET_H, SHEET_W
+from .layout import CardParams, FreeItem, FreeLayout, Grid, MIN_MARGIN, SHEET_H, SHEET_W
 
 PLAN_MARK = "rmlabels-plan"  # not core.SHEET_MARK: a plan sheet fed back in must not be mistaken for one of our 4-up sheets
 INK = (0, 0, 0)
@@ -213,6 +214,115 @@ def preview_png(sheet: pymupdf.Document, g: Grid, p: CardParams, side: str, nudg
             at = cut["at"] * MM
             pos = (at + 1, 9) if cut["axis"] == "vertical" else (3, at - 1)
             page.insert_text(pos, str(cut["n"]), fontsize=7, color=(0.85, 0.1, 0.1))
+    png = page.get_pixmap(dpi=dpi).tobytes("png")
+    prev.close()
+    return png
+
+
+# ── freeform ──────────────────────────────────────────────────────────────────
+def place_art(page: pymupdf.Page, art: pymupdf.Document, index: int, item: FreeItem, dx: float = 0.0, dy: float = 0.0):
+    """Draw one item's art: cropped, then cover-fit into its w×h box, turned item.rot degrees clockwise about the box's
+    centre, and shifted (dx, dy) mm. The target is the turned box's bounding rectangle: PyMuPDF turns the art
+    counter-clockwise, so rotate=-rot, and keep_proportion makes the turned art fill that rectangle exactly."""
+    src = art[index].rect
+    clip = cover_clip(pymupdf.Rect(layout.crop_clip(src.width, src.height, item.crop)), item.w, item.h)
+    x0, y0, x1, y1 = layout.rotated_bbox(item.x + dx, item.y + dy, item.w, item.h, item.rot)
+    page.show_pdf_page(R(x0, y0, x1 - x0, y1 - y0), art, index, clip=clip, rotate=-item.rot, keep_proportion=True)
+
+
+def _corners(item: FreeItem, dx: float = 0.0, dy: float = 0.0) -> list[tuple[float, float]]:
+    """The item's four corners in points, turned clockwise about its centre (y is down, so clockwise is the usual sine/cosine)."""
+    cx, cy = item.x + dx + item.w / 2, item.y + dy + item.h / 2
+    c, s = math.cos(math.radians(item.rot)), math.sin(math.radians(item.rot))
+    return [((cx + u * c - v * s) * MM, (cy + u * s + v * c) * MM)
+            for u, v in ((-item.w / 2, -item.h / 2), (item.w / 2, -item.h / 2), (item.w / 2, item.h / 2), (-item.w / 2, item.h / 2))]
+
+
+def _free_marks(page: pymupdf.Page, items: list[FreeItem]):
+    """Cut ticks at each item's rotated bounding box: at every corner, two straight ticks continue the box's edge lines
+    outward, starting 1 mm from the corner and running 3 mm. Whatever would come within MIN_MARGIN of the paper's edge
+    (where the printer can't print) is left off. Paths only: no text, see cards_sheet."""
+    gap, length, lo_x, hi_x, lo_y, hi_y = 1.0, 3.0, MIN_MARGIN, SHEET_W - MIN_MARGIN, MIN_MARGIN, SHEET_H - MIN_MARGIN
+    shape = page.new_shape()
+    for it in items:
+        x0, y0, x1, y1 = layout.rotated_bbox(it.x, it.y, it.w, it.h, it.rot)
+        for cx, sx in ((x0, -1), (x1, 1)):
+            for cy, sy in ((y0, -1), (y1, 1)):
+                a, b = sorted((cx + sx * gap, cx + sx * (gap + length)))     # the tick along the horizontal edge line
+                a, b = max(a, lo_x), min(b, hi_x)
+                if a < b and lo_y <= cy <= hi_y:
+                    shape.draw_line((a * MM, cy * MM), (b * MM, cy * MM))
+                a, b = sorted((cy + sy * gap, cy + sy * (gap + length)))     # the tick along the vertical edge line
+                a, b = max(a, lo_y), min(b, hi_y)
+                if a < b and lo_x <= cx <= hi_x:
+                    shape.draw_line((cx * MM, a * MM), (cx * MM, b * MM))
+    shape.finish(color=INK, width=0.25)
+    shape.commit()
+
+
+def _hex_rgb(colour: str) -> tuple[float, float, float]:
+    return tuple(int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+
+def free_sheet(lay: FreeLayout, designs: dict[int, dict], side: str, nudge=(0.0, 0.0)):
+    """One A4 sheet of a Freeform layout: (document, warnings). `designs` maps a design id to its plan_designs row.
+
+    Only this side's items are drawn, in (z, list order), each followed by its outline. Empty placeholder boxes print
+    nothing. Art that can't be read leaves its box blank, with a warning. `nudge` (mm) moves the back only."""
+    doc, page = new_sheet()
+    dx, dy = nudge if side == "back" else (0.0, 0.0)
+    items = sorted((i for i in lay.items if i.side == side and i.design is not None), key=lambda i: i.z)   # stable: list order within a z
+    opened: dict[str, pymupdf.Document] = {}
+    warnings: list[str] = []
+    try:
+        if lay.marks and side == "front":   # first: see cards_sheet for why nothing is added to a page after its artwork
+            _free_marks(page, items)
+        for it in items:
+            row = designs.get(it.design)
+            label = (row or {}).get("name") or (row or {}).get("front_name") or f"Design {it.design}"
+            try:
+                if row is None:
+                    raise ValueError("the design is no longer in this plan")
+                path, index = row["front_path"], row["front_index"]
+                if path not in opened:
+                    opened[path] = open_art(path)
+                art = opened[path]
+                if not 0 <= index < art.page_count:
+                    raise ValueError("page missing")
+                place_art(page, art, index, it, dx, dy)
+            except (ValueError, RuntimeError, OSError) as e:
+                why = "the file is missing" if isinstance(e, OSError) else e
+                msg = f"Couldn't read {label}: {why}"
+                if msg not in warnings:
+                    warnings.append(msg)
+            if it.border_w > 0:
+                shape = page.new_shape()
+                shape.draw_polyline(_corners(it, dx, dy))
+                shape.finish(color=_hex_rgb(it.border_color), width=it.border_w * MM, closePath=True, lineJoin=0)
+                shape.commit()
+    finally:
+        for d in opened.values():
+            d.close()
+    return doc, warnings
+
+
+def free_preview_png(sheet: pymupdf.Document, lay: FreeLayout, side: str, dpi: int = 60) -> bytes:
+    """The sheet as a picture with the guides drawn on a copy: the margins (blue), the printer's 3 mm limit (red) and
+    the empty placeholder boxes (grey, turned as placed). Nothing here is ever printed."""
+    prev = pymupdf.open()
+    prev.insert_pdf(sheet)
+    page = prev[0]
+    shape = page.new_shape()
+    for it in lay.items:
+        if it.side == side and it.design is None:
+            shape.draw_polyline(_corners(it))
+            shape.finish(color=(0.5, 0.5, 0.5), width=0.6, dashes="[3] 0", closePath=True)   # one finish each: it closes only the last subpath
+    mt, mr, mb, ml = lay.margins
+    shape.draw_rect(R(ml, mt, SHEET_W - ml - mr, SHEET_H - mt - mb))
+    shape.finish(color=(0.2, 0.5, 0.9), width=0.4, dashes="[3] 0")
+    shape.draw_rect(R(MIN_MARGIN, MIN_MARGIN, SHEET_W - 2 * MIN_MARGIN, SHEET_H - 2 * MIN_MARGIN))
+    shape.finish(color=(0.85, 0.1, 0.1), width=0.4, dashes="[4 2] 0")
+    shape.commit()
     png = page.get_pixmap(dpi=dpi).tobytes("png")
     prev.close()
     return png

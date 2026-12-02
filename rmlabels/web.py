@@ -17,7 +17,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import pymupdf
 from fastapi import Depends, FastAPI, Form, Query, Request, UploadFile
@@ -28,9 +28,10 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import core, mail, store
+from . import core, mail, plans, render, store
 from .config import CONFIG
 from .inputs import ACCEPT, is_supported, open_source
+from .layout import CardParams, FreeLayout
 
 HERE = Path(__file__).parent / "web"
 log = logging.getLogger("rmlabels.web")
@@ -41,6 +42,7 @@ JOB_STATE_LABEL = {"sent": "Sent", "queued": "Sent", "held": "Held", "printing":
 PREFS = {"mono": True, "fill": False, "draft": False}  # print options a fresh page starts with
 MAX_UPLOAD = 25 * 1024 * 1024    # one file; a label is a few hundred KB, a phone photo a few MB
 MAX_BODY = 100 * 1024 * 1024     # a whole upload request
+MAX_NOTE = 300                   # a ?note= / ?info= arrives in the address bar, so it is cut to this before it is shown
 HOSTS = ["127.0.0.1", "localhost", "*.ts.net"]  # what the app answers to (blocks DNS-rebinding); config adds more
 ENGINE = threading.RLock()      # pymupdf isn't thread-safe: hold this for anything that opens or draws a document
 PRINT_LOCK = threading.Lock()   # one print (or change to the saved sheet) at a time; slow CUPS calls run under this, not ENGINE
@@ -307,8 +309,12 @@ def job_context(db, job, n: int = 0) -> dict:
     plan = bool(job["plan_id"])  # a Cards/Freeform print: nothing was taken out of the queue, so there is nothing to put back
     if plan and state in ("failed", "cancelled"):
         detail = "Nothing is used up. Print it again from the plan."
+    unit = "label"
+    if plan:
+        owner = plans.get(db, job["plan_id"])
+        unit = "item" if owner and owner["mode"] == "free" else "card"
     return {"id": job["id"], "state": state, "headline": headline, "detail": detail, "problem": problem,
-            "labels": job["labels"], "unit": "card" if plan else "label", "when": friendly(job["printed_at"]), "poll": poll, "next": n + 1,
+            "labels": job["labels"], "unit": unit, "when": friendly(job["printed_at"]), "poll": poll, "next": n + 1,
             "undo": state in ("failed", "cancelled") and not plan, "n_items": len(store.job_items(db, job["id"]))}
 
 
@@ -698,15 +704,17 @@ def history_label(job, state: str | None) -> str:
 
 
 @app.get("/history", response_class=HTMLResponse)
-def history(request: Request, before: int | None = None, db: sqlite3.Connection = Depends(get_db)):
+def history(request: Request, before: int | None = None, note: str | None = None, info: str | None = None,
+            db: sqlite3.Connection = Depends(get_db)):
     page = store.history(db, HISTORY_PAGE + 1, before)  # one extra, to know whether there are older prints
     states = refresh_states(db, [j for j, _ in page[:HISTORY_PAGE]])
     jobs = [(j, items, friendly(j["printed_at"]), history_label(j, states.get(j["id"], j["state"]))) for j, items in page[:HISTORY_PAGE]]
     ids = sorted({j["plan_id"] for j, *_ in jobs if j["plan_id"]})
-    names = {r["id"]: (r["name"], r["mode"]) for r in db.execute(
-        f"SELECT id, name, mode FROM plans WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
+    names = {r["id"]: (r["name"], r["mode"], r["archived"]) for r in db.execute(
+        f"SELECT id, name, mode, archived FROM plans WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
     return templates.TemplateResponse(request, "history.html", {
-        "jobs": jobs, "plan_names": names, "older": page[HISTORY_PAGE - 1][0]["id"] if len(page) > HISTORY_PAGE else None})
+        "jobs": jobs, "plan_names": names, "older": page[HISTORY_PAGE - 1][0]["id"] if len(page) > HISTORY_PAGE else None,
+        "note": clean_note(note), "info": clean_note(info)})
 
 
 @app.get("/history/{job_id}/sheet.pdf")
@@ -726,8 +734,98 @@ def delete_job(job_id: int, db: sqlite3.Connection = Depends(get_db)):
 
 @app.post("/history/requeue")
 def requeue(item: list[str] = Form([]), db: sqlite3.Connection = Depends(get_db)):
+    """Open again in Labels: copies of the ticked items go back in the queue."""
     store.requeue(db, [int(i) for i in item if i.isdigit()])
     return RedirectResponse("/", status_code=303)
+
+
+TABS = {"free": "Freeform", "cards": "Cards"}
+
+
+def clean_note(text: str | None) -> str | None:
+    """A ?note= or ?info= from the address bar, fit to show (the template escapes it)."""
+    return (text or "").strip()[:MAX_NOTE] or None
+
+
+def with_notes(url: str, info: list[str] | None = None, note: list[str] | None = None) -> str:
+    """url with notes for the page it opens: `info` is a hint (shown neutral), `note` a warning (shown red)."""
+    query = "&".join(f"{key}={quote(' '.join(texts)[:MAX_NOTE], safe='')}" for key, texts in (("info", info), ("note", note)) if texts)
+    return url + ("?" + query if query else "")
+
+
+def open_new_plan(request: Request, db, mode: str, name: str, found: list, hints: list[str], warnings: list[str], none: str):
+    """Start a `mode` plan holding `found` [(name, front, back or None)] and go to it. `hints` (text labels left out) are
+    shown as information, `warnings` (files that have gone) in red. With nothing to hold, no plan is made: back to History,
+    saying so (`none`)."""
+    params = FreeLayout.default().to_dict() if mode == "free" else CardParams().to_dict()
+    pid, over = web_plan.start_plan(db, mode, name, params, found)
+    if over:
+        warnings.append(f"Only the first {web_plan.MAX_DESIGNS} pieces of artwork were taken.")
+    if pid is None:
+        return web_plan.go(request, with_notes("/history", note=[none, *hints, *warnings]))
+    if mode == "free":
+        hints.insert(0, "Tap each artwork to put it on the sheet.")
+    return web_plan.go(request, with_notes(f"/{mode}/{pid}", info=hints, note=warnings))
+
+
+def missing_note(names: list[str]) -> list[str]:
+    return [f"Skipped {', '.join(names)}: file missing."] if names else []
+
+
+@app.post("/history/{job_id}/open/{mode}")
+def history_open(request: Request, job_id: int, mode: str, item: list[str] = Form([]), db: sqlite3.Connection = Depends(get_db)):
+    """Open a label print's ticked files in a new Freeform or Cards plan, split into designs as that tab's upload would.
+    Only items of this print count, and files come from their stored copies, never from the form. History is unchanged."""
+    job = store.get_job(db, job_id)
+    if mode not in TABS or not job or job["plan_id"]:
+        raise StarletteHTTPException(404)
+    ticked = [store.get_item(db, i) for i in sorted({int(i) for i in item if i.isdigit()})]
+    ticked = [it for it in ticked if it and it["job_id"] == job_id]
+    designs_of = web_free.designs_in if mode == "free" else render.designs_in
+    found, missing, texts = [], [], 0
+    for it in ticked:
+        if it["kind"] != "file":
+            texts += 1
+            continue
+        got = web_plan.stored_designs({"sha": it["sha256"], "path": it["path"], "name": it["name"]}, designs_of)
+        if got is None:
+            missing.append(it["name"])
+        else:
+            found += got
+    hints = [f"Skipped {texts} text label{'s' if texts != 1 else ''}: only files have artwork to place."] if texts else []
+    return open_new_plan(request, db, mode, f"From print {friendly(job['printed_at'])}", found, hints, missing_note(missing),
+                         f"Nothing to open in {TABS[mode]}: tick a label that came from a file.")
+
+
+@app.post("/history/{job_id}/copy")
+def history_copy(request: Request, job_id: int, db: sqlite3.Connection = Depends(get_db)):
+    """Copy a Cards print's plan to a new Freeform plan, or a Freeform one's to Cards: its artwork as it is now (the files
+    are shared, not copied). Not its layout, which means something different in the other tab. A card's back, and the
+    plan's shared back, become pieces of artwork of their own in Freeform. The source plan is unchanged."""
+    job = store.get_job(db, job_id)
+    plan = plans.get(db, job["plan_id"]) if job and job["plan_id"] else None
+    if not plan:
+        raise StarletteHTTPException(404)
+    mode = "cards" if plan["mode"] == "free" else "free"
+    found, missing = [], []
+    for d in plans.designs(db, plan["id"]):
+        sides = [(d["name"], "front")] + ([(f"{d['name']} (back)", "back")] if d["back_path"] and mode == "free" else [])
+        for label, side in sides:
+            ref = {k: d[f"{side}_{k}"] for k in ("sha", "path", "index", "name")}
+            if Path(ref["path"]).exists():
+                found.append((label, ref, None))
+            else:
+                missing.append(label)
+    shared = plan["params"].get("shared_back") if mode == "free" else None
+    if isinstance(shared, dict) and shared.get("path"):    # a Cards plan's one back for every card: artwork of its own too
+        label = f"{Path(shared.get('name') or 'back').stem} (shared back)"
+        ref = {"sha": shared.get("sha"), "path": shared["path"], "index": shared.get("index", 0), "name": shared.get("name") or label}
+        if Path(ref["path"]).exists():
+            found.append((label, ref, None))
+        else:
+            missing.append(label)
+    return open_new_plan(request, db, mode, plan["name"], found, [], missing_note(missing),
+                         f"Nothing to copy to {TABS[mode]}: the plan has no artwork left to copy.")
 
 
 @app.get("/manifest.webmanifest")
@@ -740,7 +838,8 @@ def manifest():
                   {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"}],
     }, media_type="application/manifest+json")
 
-# The Cards and Freeform tabs live in web_plan.py. Imported last because it uses the names defined above.
-from . import web_plan  # noqa: E402
+# The Cards tab lives in web_plan.py and Freeform in web_free.py. Imported last because they use the names defined above.
+from . import web_free, web_plan  # noqa: E402
 
 app.include_router(web_plan.router)
+app.include_router(web_free.router)

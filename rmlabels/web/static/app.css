@@ -66,9 +66,12 @@ a:hover { text-decoration: none; }
   background: var(--surface); border-bottom: 1px solid var(--border);
   position: sticky; top: 0; z-index: 5;
 }
-.brand { font-weight: 700; color: var(--text); text-decoration: none; }
-.topbar nav { display: flex; gap: 4px; }
-.topbar nav a { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 8px; }
+.brand { font-weight: 700; color: var(--text); text-decoration: none; white-space: nowrap; flex: none; }
+/* the nav scrolls rather than wrap the brand; its 4 px padding (cancelled by the margin) leaves room for the 2 px + 2 px
+   focus ring, which overflow would otherwise clip */
+.topbar nav { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 4px; margin: -4px; }
+.topbar nav::-webkit-scrollbar { display: none; }
+.topbar nav a { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 8px; white-space: nowrap; }
 .topbar nav a.on { color: var(--text); background: var(--surface-2); }
 .topbar nav a:hover { color: var(--text); }
 
@@ -118,23 +121,27 @@ button.ghost, .button.ghost { background: transparent; color: var(--accent); bor
 button:hover:not(:disabled), .button:hover { filter: var(--hover); }
 button.ghost:hover:not(:disabled), .button.ghost:hover { background: var(--accent-soft); filter: none; }
 button:active:not(:disabled), .button:active { transform: translateY(1px); }
-button.small { min-height: 30px; padding: 3px 10px; font-weight: 500; }
+button.small, .button.small { min-height: 30px; padding: 3px 10px; font-weight: 500; }
 button.primary { font-size: 16px; }
 button:disabled { opacity: .5; cursor: progress; }
+.reopen button:disabled { cursor: not-allowed; }   /* History's "Plan put away": unavailable, not busy */
 
 .flash {
   display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-radius: var(--radius);
   background: var(--good-soft); color: var(--good); font-weight: 500;
 }
 .flash.error { background: var(--bad-soft); color: var(--bad); }
+.flash.info { background: var(--accent-soft); color: var(--text); }   /* a hint about the page, not a result */
 .flash button { color: inherit; border-color: currentColor; flex: none; }
+.flash button.go, .ff-stale button.go { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
 
 /* toast: fixed, so a result is visible wherever the page is scrolled */
 #toast {
   position: fixed; z-index: 20; left: 50%; transform: translateX(-50%);
   top: calc(56px + env(safe-area-inset-top)); width: min(560px, calc(100vw - 32px));
-  box-shadow: 0 6px 24px rgba(16, 24, 40, .18); border-radius: var(--radius);
+  display: flex; flex-direction: column; gap: 6px;   /* a hint and a warning can arrive together */
 }
+#toast > * { box-shadow: 0 6px 24px rgba(16, 24, 40, .18); border-radius: var(--radius); }
 #toast:empty { display: none; }
 
 /* thin progress bar while any request is in flight */
@@ -214,7 +221,7 @@ button.armed {
 
 /* phones and other touch screens: bigger targets, Print always reachable */
 @media (pointer: coarse) {
-  button, .button, button.small { min-height: 44px; }
+  button, .button, button.small, .button.small { min-height: 44px; }
   .toggles label { min-height: 44px; align-items: center; }
   .toggles input { width: 22px; height: 22px; }
   .topbar nav a { padding: 10px 12px; }
@@ -228,9 +235,13 @@ button.armed {
 }
 @media (max-width: 480px) {
   main { padding-top: 12px; }
+  .topbar { gap: 10px; }
+  .topbar nav { gap: 2px; }
+  .topbar nav a { padding-left: 7px; padding-right: 7px; }
   .controls { gap: 16px; }
   .previews { grid-template-columns: 1fr; }
   .card { padding: 12px; }
+  .reopen > :first-child { flex-basis: 100%; }   /* History: the main action on its own line, the others share the next */
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
@@ -247,7 +258,7 @@ button.armed {
 .fields { display: flex; flex-direction: column; gap: 10px; min-width: 190px; flex: 1; }
 .field { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); }
 .field.inline { flex-direction: row; align-items: center; gap: 6px; }
-.field input, .field select, input.plan-name {
+.field input, .field select, input.plan-name, .tpl-form input, .tpl-form select {
   font: inherit; font-size: 16px; color: var(--text); background: var(--surface-2);
   border: 1px solid var(--control); border-radius: 8px; padding: 6px 9px; min-height: 36px; max-width: 100%;
 }
@@ -273,3 +284,115 @@ input.plan-name { font-weight: 600; }
 .cuts { margin: 0; padding-left: 22px; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 18px; }
 .cuts li { padding: 1px 0; }
 .problem { color: var(--bad); font-weight: 600; margin: 0; }
+
+/* Freeform tab: the editor. The sheet is paper, so it stays white in dark mode; lengths are mm × the page's px per mm. */
+.ff-pick {
+  display: flex; gap: 12px; align-items: flex-start; text-align: left; background: none; border: 0; color: inherit;
+  padding: 0; min-height: 0; font-weight: 400; border-radius: 6px;
+}
+.ff-pick:hover:not(:disabled) { filter: none; background: var(--accent-soft); }
+.ff-pick .meta { display: flex; flex-direction: column; }
+.ff-bar { gap: 6px; }
+.ff-zoom { gap: 4px; }
+.ff-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (min-width: 1100px) { .ff-body { grid-template-columns: minmax(0, 1fr) 236px; } }
+.ff-scroll { overflow: auto; padding: 48px 14px 14px; background: var(--surface-2); border-radius: 6px; }
+.ff-sheet {
+  position: relative; background: #fff; box-shadow: 0 0 0 1px var(--border), 0 2px 8px rgba(16, 24, 40, .12);
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.ff-item { position: absolute; touch-action: none; cursor: move; transform-origin: 50% 50%; }
+.ff-item:focus { outline: none; }
+.ff-item:focus-visible { outline: 2px dashed var(--accent); outline-offset: 3px; }
+.ff-item[aria-pressed="true"]:focus-visible { outline: none; }   /* focus selects; the selection outline shows it */
+.ff-crop { position: absolute; inset: 0; overflow: hidden; }
+.ff-crop img { position: absolute; max-width: none; pointer-events: none; -webkit-user-drag: none; }
+.ff-empty { border: 1.5px dashed #808da3; background: rgba(128, 141, 163, .1); }
+.ff-text { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 2px; font-size: 12px; line-height: 1.2; color: #4a5568; }
+.ff-outline { position: absolute; border-style: solid; pointer-events: none; }
+.ff-margin, .ff-limit, .ff-guides, .ff-overlay { position: absolute; pointer-events: none; }
+.ff-margin { border: 1px dashed #3f7fd9; }
+.ff-limit { border: 1px dashed #d23c32; }
+.ff-guides { inset: 0; }
+.ff-guide { position: absolute; background: #e0218a; }
+.ff-guide.x { top: 0; bottom: 0; width: 1px; margin-left: -.5px; }
+.ff-guide.y { left: 0; right: 0; height: 1px; margin-top: -.5px; }
+.ff-ghost { position: absolute; inset: 0; opacity: .25; pointer-events: none; }
+.ff-ghost.long { transform: scaleX(-1); }
+.ff-ghost.short { transform: scaleY(-1); }
+.ff-ghost .ff-item { cursor: default; }
+.ff-overlay { outline: 1.5px solid #1c62eb; transform-origin: 50% 50%; }
+.ff-overlay[hidden] { display: none; }
+.ff-h, .ff-rot { position: absolute; pointer-events: auto; touch-action: none; display: grid; place-items: center; width: 24px; height: 24px; margin: -12px 0 0 -12px; }
+.ff-h::after { content: ""; width: 11px; height: 11px; background: #fff; border: 2px solid #1c62eb; border-radius: 2px; }
+.ff-h-nw { left: 0; top: 0; cursor: nwse-resize; }
+.ff-h-ne { left: 100%; top: 0; cursor: nesw-resize; }
+.ff-h-sw { left: 0; top: 100%; cursor: nesw-resize; }
+.ff-h-se { left: 100%; top: 100%; cursor: nwse-resize; }
+.ff-rot { left: 50%; top: -26px; cursor: grab; }
+.ff-rot::after { content: ""; width: 12px; height: 12px; border-radius: 50%; background: #1c62eb; border: 2px solid #fff; box-shadow: 0 0 0 1px #1c62eb; }
+.ff-rot::before { content: ""; position: absolute; left: 50%; top: 20px; height: 18px; margin-left: -.75px; border-left: 1.5px solid #1c62eb; }
+.ff-acts { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: 1fr; gap: 8px; }   /* Send back, Bring forward, Duplicate, Remove */
+.ff-acts button { padding-left: 4px; padding-right: 4px; white-space: nowrap; font-size: 14px; }
+.ff-acts button.armed { white-space: normal; }
+.ff-printed { margin: 0 0 10px; font-size: 13px; }
+/* a stale page: a bar at the top of the editor that nothing else on the page replaces (the toast, fixed in view, is
+   shown again with each change made while stale) */
+.ff-stale {
+  display: flex; gap: 10px; align-items: center; margin: 0 0 10px; padding: 10px 14px; border-radius: var(--radius);
+  background: var(--bad-soft); color: var(--bad); font-weight: 500;
+}
+.ff-stale[hidden] { display: none; }
+.ff-stale button { flex: none; }
+#ff-editor[data-side="back"] .ff-printed { display: none; }   /* it is about the front */
+.tpl-form { display: flex; flex-direction: column; gap: 8px; }
+.tpl-form input { width: 100%; }
+.tpl-form button { min-height: 36px; }
+.ff-pdfs { gap: 6px; }
+.ff-prints { flex-wrap: nowrap; }
+.ff-prints button { flex: 1 1 0; white-space: nowrap; }
+.ff-prints button.armed { white-space: normal; }
+.ff-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ff-side p { margin: 0; }
+.ff-group { border: 1px solid var(--border); border-radius: 8px; margin: 0; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ff-group legend { font-weight: 600; padding: 0 4px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ff-group[hidden] { display: none; }
+.ff-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ff-grid .field input { width: 100%; min-width: 0; }
+.ff-turn { align-items: flex-end; }
+.ff-turn .field input { width: 100%; }
+.ff-check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.ff-check input { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+.field input[type="color"] { padding: 2px 4px; height: 36px; }
+#ff-note:empty, #ff-warnings:empty { display: none; }
+#ff-note, #ff-warnings { margin: 0; }
+/* touch: each handle is a 44 px target with the same small square in its middle, set 8 px out from the item's corner
+   so less of the item is covered; an item under 80 px on screen keeps only the bottom-right one, so it can be dragged */
+@media (pointer: coarse) {
+  .ff-h, .ff-rot { width: 44px; height: 44px; margin: -22px 0 0 -22px; }
+  .ff-h-nw { translate: -8px -8px; }
+  .ff-h-ne { translate: 8px -8px; }
+  .ff-h-sw { translate: -8px 8px; }
+  .ff-h-se { translate: 8px 8px; }
+  .ff-overlay.ff-small .ff-h:not(.ff-h-se) { display: none; }
+  .ff-rot { top: -44px; }
+  .ff-rot::before { top: 30px; height: 36px; }
+  .ff-scroll { padding-top: 72px; }
+  .ff-check { min-height: 44px; }
+}
+/* phones: plan, then the editor, then the artwork and templates; the print bar is fixed at the bottom, and the page
+   ends with room to scroll past it (--ff-bar is its height, kept by freeform.js) */
+@media (max-width: 800px) {
+  .ff-layout { gap: 12px; padding-bottom: calc(var(--ff-bar, 200px) + 12px); }
+  .ff-layout > .add, .ff-layout > .main { display: contents; }
+  .ff-layout #job { order: 1; }
+  .ff-layout .ff-plan { order: 2; }
+  .ff-layout .ff-edit { order: 3; }
+  .ff-layout #upload { order: 4; }
+  .ff-layout #free-designs { order: 5; }
+  .ff-layout #free-templates { order: 6; }
+  .ff-layout .ff-printer { order: 7; }
+  #ff-warnings, #ff-note { scroll-margin-bottom: calc(var(--ff-bar, 200px) + 12px); }
+  .ff-pdfs .button { min-height: 34px; font-size: 14px; }   /* secondary: the two Print buttons are what the bar is for */
+  #free-status .banner { padding: 8px 12px; font-size: 14px; line-height: 1.4; }
+}
