@@ -1152,3 +1152,26 @@ def test_old_prints_cups_never_confirmed_say_so_rather_than_sent(cups):
     cups.answer = ("unknown", "")
     h = cups.client.get("/history").text
     assert ">Status unknown<" in h and job_state(job) == "sent"   # shown as unknown, but nothing invented in the DB
+
+
+# ── which sheet prints first (page 1 = the part-used sheet; print_sheet asks CUPS for page 1 first) ──
+def panel_with(client, n, used=()):
+    for i in range(n):
+        client.post("/text", data={"text": f"NOTE {i}"})
+    return client.get("/panel", params={"used_set": "1", "used": [str(u) for u in used]}).text
+
+
+def test_panel_says_to_load_the_part_used_sheet_first(client):
+    html = panel_with(client, 3, used=(1, 3))                         # 2 free here, 1 on a fresh sheet
+    assert "Sheet 1 goes on your part-used sheet" in html
+    assert "Sheet 1 is your part-used sheet" in html                  # also in the Print button's second-tap text
+    assert "Sheet 1 · prints first" in html and "Sheet 2</figcaption>" in html
+
+
+def test_no_loading_hint_when_there_is_no_choice_to_make(client):
+    assert "part-used sheet" not in panel_with(client, 2, used=(1, 3))   # one sheet: nothing to order
+    store.clear(store.connect())
+    html = panel_with(client, 5)                                          # fresh sheets only
+    assert "part-used sheet" not in html and "Sheet 1 · prints first" in html
+    store.clear(store.connect())
+    assert "figcaption" not in panel_with(client, 1)                      # a single sheet needs no caption

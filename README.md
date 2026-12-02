@@ -63,6 +63,9 @@ rmlabels --text "Please leave with\nnumber 12"      # preview a note
 - A real print updates which labels on the sheet are used (`used_mask`, with `next_position` kept
   alongside for older tools) and adds the job to history.
 - Printing a file that has been printed before gives a warning.
+- Sheets print in order, sheet 1 first (`outputorder=normal`; the Epson driver would otherwise print the last
+  page first). On a part-used sheet, sheet 1 is the one that skips the used labels, so load the part-used sheet
+  where the printer takes it first.
 
 ## Web UI
 
@@ -74,7 +77,8 @@ The LaunchAgent `com.finjo.rmlabels-web` runs it at http://127.0.0.1:8765.
   labels, with preset buttons that leave whatever you've typed alone.
 - **The sheet in the printer:** tap any label you've already peeled off, in any order. It shows
   which spots *will print*, and the preview shades the used ones. *Save this as the sheet in the
-  printer* remembers it (after a jam, or when you load a different sheet).
+  printer* remembers it (after a jam, or when you load a different sheet). When a job needs more than one
+  sheet, it tells you that sheet 1 goes on the part-used sheet, and the previews are labelled in print order.
 - Each queued file shows a thumbnail. Badges show *no label found*, *N labels* and
   *printed before* (duplicate). Click a sheet preview to enlarge it.
 - **Print and Clear are two taps:** the first tap shows exactly what will happen ("Tap again to

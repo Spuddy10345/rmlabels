@@ -71,3 +71,11 @@ def test_auto_start_fills_the_gaps_in_a_part_used_sheet(no_side_effects, capsys)
     assert core.read_used_mask() == 0b0001                 # two on the first sheet's gaps, one on a fresh sheet
     job = store.latest_job(store.connect())
     assert job["used_before"] == 0b0101 and job["start"] == 2 and job["labels"] == 3
+
+
+def test_says_which_sheet_goes_on_the_part_used_one(no_side_effects, capsys):
+    cli.main(["--text", "A", "--text", "B", "--text", "C", "--start", "3"])      # labels 1-2 used: 2 here, 1 on a fresh sheet
+    assert "Sheet 1 goes on your part-used sheet" in capsys.readouterr().out
+    cli.main(["--text", "A", "--text", "B", "--start", "3"])                     # fits on the part-used sheet: nothing to choose
+    cli.main(["--text", "A", "--text", "B", "--text", "C", "--text", "D", "--text", "E"])  # fresh sheet: nothing to load first
+    assert "part-used sheet" not in capsys.readouterr().out

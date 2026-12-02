@@ -120,6 +120,8 @@ def main(argv=None):
             print("Load that sheet, or choose 'New sheet' if you put in a fresh one.")
         print(f"{len(labels)} label(s) from {len(files)} file(s), starting at position {first + 1}:")
         core.place(out, labels, 0, a.fill, skip={i for i in range(4) if mask >> i & 1})
+        if mask and len(out) > 1:  # page 1 skips the used labels, and print_sheet has it printed first
+            print("Sheet 1 goes on your part-used sheet: load it so the printer takes it first.")
 
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     dest = CONFIG["out_dir"] / (f"rm-labels-grid.pdf" if a.grid else f"rm-labels-{stamp}.pdf")

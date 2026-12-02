@@ -351,6 +351,8 @@ def panel(request: Request, mask: int | None = None, fill: bool = False, mono: b
             "mask": mask, "saved_mask": saved, "base": saved, "saved_text": f"{used_words(saved)} used" if saved else "fresh sheet",
             "used_qs": "used_set=1" + "".join(f"&used={i + 1}" for i in sorted(used_slots(mask))),
             "sheets": len(out) if n else 0, "message": message, "error": error,
+            "part_used_first": bool(n and mask and len(out) > 1),  # page 1 is the part-used sheet and prints first
+
             "version": token(db, queued), "chip": chip, "undo": ",".join(map(str, undo or [])),
         }, status_code=status)
 
