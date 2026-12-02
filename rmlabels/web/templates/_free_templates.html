@@ -1,13 +1,15 @@
 {% if oob and message %}<div id="toast" aria-live="polite" hx-swap-oob="true">{% include "_flash.html" %}</div>{% endif %}
 <div class="row head"><b class="grow">Templates</b>{% if templates %}<span class="muted">{{ templates|length }}</span>{% endif %}</div>
 <small class="muted">Save this layout to reuse it, with its artwork or as empty boxes. Using a template starts a new plan.</small>
-<form class="row" hx-post="/free/{{ plan.id }}/templates" hx-target="#free-templates">
-  <input class="grow" type="text" name="name" maxlength="80" placeholder="Template name" aria-label="Template name">
-  <select name="kind" aria-label="What to save">
-    <option value="full">With artwork</option>
-    <option value="positions">Empty boxes only</option>
-  </select>
-  <button type="submit" class="ghost small">Save</button>
+<form class="tpl-form" hx-post="/free/{{ plan.id }}/templates" hx-target="#free-templates">
+  <input type="text" name="name" maxlength="80" placeholder="Template name" aria-label="Template name">
+  <div class="row">
+    <select class="grow" name="kind" aria-label="What to save">
+      <option value="full">With artwork</option>
+      <option value="positions">Empty boxes only</option>
+    </select>
+    <button type="submit" class="ghost small">Save</button>
+  </div>
 </form>
 {% if templates %}
 <ul class="queue templates">
