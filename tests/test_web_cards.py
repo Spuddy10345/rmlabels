@@ -380,3 +380,136 @@ def test_plan_sheet_fed_back_into_the_label_queue_is_not_split_as_a_four_up_shee
     dest = client.printed[0][0]
     doc = pymupdf.open(dest)
     assert not core.is_own_sheet(doc, dest.name, doc[0])
+
+
+# ── pre-arranged sheets ───────────────────────────────────────────────────────
+from test_sheets import drawn_sheet, user_like_sheet  # noqa: E402
+
+
+def review_form(html: str, did: int | None = None) -> dict:
+    """The values in a split review form on the page (the first one, or the one for design `did`)."""
+    forms = re.findall(r'<form class="card sheet-review" hx-post="/cards/\d+/designs/(\d+)/review".*?</form>', html, re.S)
+    blocks = re.findall(r'(<form class="card sheet-review".*?</form>)', html, re.S)
+    block = blocks[forms.index(str(did))] if did else blocks[0]
+    vals = dict(re.findall(r'name="(cols|rows|left|top|right|bottom)"[^>]*value="([^"]*)"', block))
+    sel = re.search(r'<option value="(\w+)" selected', block)
+    vals["layout"] = sel.group(1) if sel else "long"
+    return vals
+
+
+def sheet_bytes(**kw) -> bytes:
+    return user_like_sheet(**kw).tobytes()
+
+
+def test_a_sheet_of_cards_is_offered_for_splitting(client):
+    pid, r = add(client, "gag.pdf", sheet_bytes())
+    assert "gag looks like 12 cards on one sheet: check the split below" in r.text
+    assert "Split into 12 cards" in r.text and "Keep as one page" in r.text
+    f = review_form(r.text)
+    assert (f["cols"], f["rows"]) == ("3", "4")
+    (d,) = plans.designs(store.connect(), pid)
+    for side in ("front", "back"):
+        img = client.get(f"/cards/{pid}/designs/{d['id']}/sheet.png", params={"side": side, **f})
+        assert img.status_code == 200 and img.headers["content-type"] == "image/png"
+    assert "Split into 12 cards" in client.get(f"/cards/{pid}").text     # the review is there on reopening too
+
+
+def test_splitting_on_a_fresh_plan_uses_the_sheets_layout(client):
+    pid, r = add(client, "gag.pdf", sheet_bytes())
+    (d,) = plans.designs(store.connect(), pid)
+    r = client.post(f"/cards/{pid}/designs/{d['id']}/split", data=review_form(r.text))
+    assert r.status_code == 200 and "12 identical cards, so one design" in r.text and "Card settings now match the sheet" in r.text
+    db = store.connect()
+    (n,) = plans.designs(db, pid)
+    assert n["front_path"] == n["back_path"] != d["front_path"] and (n["front_index"], n["back_index"]) == (0, 1)
+    assert n["copies"] == 0 and n["name"] == "gag"
+    p = plans.get(db, pid)["params"]
+    assert p["size"] == "custom" and (p["cols"], p["rows"]) == (3, 4) and p["gutter"] == 0
+    assert "3 across × 5 down" not in r.text and "12 cards per sheet" in r.text
+    assert "looks like a sheet" not in r.text      # the split cards are single cards
+
+
+def test_splitting_beside_other_cards_offers_the_layout(client):
+    pid, _ = add(client, "alice.pdf")
+    r = client.post(f"/cards/{pid}/upload", files=[("files", ("gag.pdf", sheet_bytes(), "application/pdf"))])
+    sheet = [x for x in plans.designs(store.connect(), pid) if x["name"] == "gag"][0]
+    r = client.post(f"/cards/{pid}/designs/{sheet['id']}/split", data=review_form(r.text))
+    assert "Use this sheet's layout" in r.text and "68 × 72 mm cards, no gap, 3 across × 4 down" in r.text
+    assert plans.get(store.connect(), pid)["params"]["size"] == "uk"      # not changed without asking
+    r = client.post(f"/cards/{pid}/params/from-sheet", data={"apply": "1"})
+    p = plans.get(store.connect(), pid)["params"]
+    assert p["size"] == "custom" and p["card_w"] == 68.0 and "sheet_suggest" not in p
+
+
+def test_declining_the_layout_forgets_it(client):
+    pid, _ = add(client, "alice.pdf")
+    r = client.post(f"/cards/{pid}/upload", files=[("files", ("gag.pdf", sheet_bytes(), "application/pdf"))])
+    sheet = [x for x in plans.designs(store.connect(), pid) if x["name"] == "gag"][0]
+    client.post(f"/cards/{pid}/designs/{sheet['id']}/split", data=review_form(r.text))
+    r = client.post(f"/cards/{pid}/params/from-sheet", data={"apply": "0"})
+    assert "Use this sheet's layout" not in r.text
+    assert "sheet_suggest" not in plans.get(store.connect(), pid)["params"]
+
+
+def test_keep_as_one_page_hides_the_review_and_survives_a_settings_change(client):
+    pid, r = add(client, "gag.pdf", sheet_bytes())
+    (d,) = plans.designs(store.connect(), pid)
+    r = client.post(f"/cards/{pid}/designs/{d['id']}/whole")
+    assert "Split into" not in r.text and "Split…" in r.text
+    client.post(f"/cards/{pid}/params", data={"size": "jp", "gutter": "2", "margin": "3"})
+    assert "Split into" not in client.get(f"/cards/{pid}").text
+
+
+def test_split_by_hand_when_nothing_was_detected(client):
+    pid, _ = add(client, "alice.pdf")
+    (d,) = plans.designs(store.connect(), pid)
+    r = client.post(f"/cards/{pid}/designs/{d['id']}/review")
+    assert "Split alice into cards" in r.text and "this is a guess" in r.text
+    # a sheet uploaded whole and kept whole can still be split by hand, with the numbers typed
+    _, r = add(client, "gag.pdf", sheet_bytes(back=False))
+    sheet = [x for x in plans.designs(store.connect(), pid) if x["name"] == "gag"][0]
+    client.post(f"/cards/{pid}/designs/{sheet['id']}/whole")
+    r = client.post(f"/cards/{pid}/designs/{sheet['id']}/review",
+                    data={"cols": "3", "rows": "4", "left": "2", "top": "2.7", "right": "207", "bottom": "292.5"})
+    f = review_form(r.text, sheet["id"])
+    assert (f["cols"], f["right"]) == ("3", "207.0")
+    r = client.post(f"/cards/{pid}/designs/{sheet['id']}/split", data=f)
+    assert "12 identical cards, so one design" in r.text
+
+
+def test_a_bad_grid_is_refused_with_the_reason(client):
+    pid, r = add(client, "gag.pdf", sheet_bytes())
+    (d,) = plans.designs(store.connect(), pid)
+    f = {**review_form(r.text), "right": "1"}
+    r = client.post(f"/cards/{pid}/designs/{d['id']}/split", data=f)
+    assert "Not split" in r.text and "right edge must be right of the left" in r.text
+    assert len(plans.designs(store.connect(), pid)) == 1
+
+
+def test_split_is_refused_while_the_backs_are_still_to_print(client):
+    pid, r = add(client, "gag.pdf", sheet_bytes())
+    (d,) = plans.designs(store.connect(), pid)
+    db = store.connect()
+    plans.bump_progress(db, pid, "front")
+    r = client.post(f"/cards/{pid}/designs/{d['id']}/split", data=review_form(r.text))
+    assert "layout is locked" in r.text and len(plans.designs(db, pid)) == 1
+
+
+def test_splitting_the_same_sheet_twice_adds_nothing_new(client):
+    pid, _ = add(client, "alice.pdf")
+    for _ in range(2):
+        r = client.post(f"/cards/{pid}/upload", files=[("files", ("gag.pdf", sheet_bytes(), "application/pdf"))])
+        sheet = [x for x in plans.designs(store.connect(), pid) if x["front_name"] == "gag.pdf"][0]
+        r = client.post(f"/cards/{pid}/designs/{sheet['id']}/split", data=review_form(r.text, sheet["id"]))
+    assert "already in the plan" in r.text
+    assert [x["name"] for x in plans.designs(store.connect(), pid)] == ["alice", "gag"]
+
+
+def test_different_cards_on_a_sheet_become_designs_with_their_counts(client):
+    doc = drawn_sheet(names=["Alice Smith", "Bob Jones"] * 5)
+    pid, r = add(client, "badges.pdf", doc.tobytes())
+    (d,) = plans.designs(store.connect(), pid)
+    r = client.post(f"/cards/{pid}/designs/{d['id']}/split", data=review_form(r.text))
+    assert "10 cards, 2 different designs (8 repeats merged)" in r.text
+    ds = plans.designs(store.connect(), pid)
+    assert [(x["name"], x["copies"]) for x in ds] == [("badges card 1", 5), ("badges card 2", 5)]

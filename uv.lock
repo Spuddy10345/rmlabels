@@ -752,6 +752,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "jinja2" },
+    { name = "numpy" },
     { name = "pillow" },
     { name = "pillow-heif" },
     { name = "pymupdf" },
@@ -769,6 +770,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "jinja2", specifier = ">=3.1" },
+    { name = "numpy", specifier = ">=2.0" },
     { name = "pillow", specifier = ">=10.0" },
     { name = "pillow-heif", specifier = ">=0.18" },
     { name = "pymupdf", specifier = ">=1.28" },

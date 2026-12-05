@@ -396,3 +396,9 @@ input.plan-name { font-weight: 600; }
   .ff-pdfs .button { min-height: 34px; font-size: 14px; }   /* secondary: the two Print buttons are what the bar is for */
   #free-status .banner { padding: 8px 12px; font-size: 14px; line-height: 1.4; }
 }
+
+/* Cards: reviewing a pre-arranged sheet before it is split */
+.sheet-review { gap: 10px; }
+.sheet-review .side-previews img { max-height: 420px; object-fit: contain; }
+.sheet-grid { flex-wrap: wrap; }
+.sheet-grid .field.inline input { width: 88px; }

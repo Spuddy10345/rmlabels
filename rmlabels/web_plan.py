@@ -10,14 +10,16 @@ import datetime as dt
 import logging
 import sqlite3
 from collections import Counter
+from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pymupdf
 from fastapi import APIRouter, Depends, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.exceptions import HTTPException as HTTPError
 
-from . import core, layout, plans, render, store, web as W
+from . import core, layout, plans, render, sheets, store, web as W
 from .config import CONFIG
 from .inputs import ACCEPT, art_to_pdf, is_supported, open_source
 from .layout import CardParams, PlanError
@@ -28,7 +30,11 @@ MAX_DESIGNS = 40          # per plan; a sheet only holds a few dozen cards anywa
 MAX_PAGES = 40            # per uploaded file
 _thumbs: dict[tuple, bytes] = {}      # (file, page, dpi) → PNG of the artwork, for the designs list
 _previews: dict[tuple, bytes] = {}    # (plan token, side, dpi) → PNG of a sheet
+_sheets: dict[tuple, object] = {}     # (file sha, page) → the grid of cards on it (sheets.SheetGrid) or None
+_overlays: dict[tuple, bytes] = {}    # (file sha, page, grid, layout, side) → PNG of a page with its grid drawn on
 KEEP = 24
+KEEP_SHEETS = 64
+EXTRA_PARAMS = ("shared_back", "whole", "review", "sheet_suggest")   # plan params kept apart from the card settings
 
 
 def go(request: Request, url: str):
@@ -71,8 +77,20 @@ def card_state(db, plan: dict) -> SimpleNamespace:
                            token=plans.token(plan, designs, extra=cal))
 
 
-def save_params(db, plan: dict, p: CardParams):
-    plans.set_params(db, plan["id"], {**p.to_dict(), **({"shared_back": plan["params"]["shared_back"]} if plan["params"].get("shared_back") else {})})
+def save_params(db, plan: dict, p: CardParams, drop: tuple[str, ...] = ()):
+    """Store new card settings, keeping what else the plan holds (its shared back, the sheets it was told to leave
+    whole, an open split review, a layout on offer), less anything in `drop`."""
+    extras = {k: plan["params"][k] for k in EXTRA_PARAMS if k not in drop and plan["params"].get(k) not in (None, [], {})}
+    plans.set_params(db, plan["id"], {**p.to_dict(), **extras})
+
+
+def set_extra(db, plan: dict, key: str, value):
+    """Set (or with None, remove) one of the plan's EXTRA_PARAMS."""
+    params = {k: v for k, v in plan["params"].items() if k != key}
+    if value not in (None, [], {}):
+        params[key] = value
+    plans.set_params(db, plan["id"], params)
+    plan["params"] = params
 
 
 def stage(progress: dict) -> str:
@@ -95,15 +113,18 @@ def build_sheet(st: SimpleNamespace, side: str):
 
 
 def panel(request: Request, db, plan: dict, message: str | None = None, error: bool = False, status: int = 200,
-          chip: dict | None = None):
+          chip: dict | None = None, override: dict | None = None):
+    """The part of the Cards page below the settings. `override` is {design id: the split form's fields} while
+    the user is adjusting a sheet's grid by hand."""
     st = card_state(db, plan)
+    st.reviews = reviews(plan, st.designs, override or {})
     n_cards = len(st.g.slots) if st.g else 0
     uncovered = sum(1 for i in st.assigned if not (st.designs[i]["back_path"] or st.shared_back))
     return W.templates.TemplateResponse(request, "_cards_panel.html", {
         "plan": plan, "st": st, "g": st.g, "p": st.p, "n_cards": n_cards, "counts": Counter(st.assigned), "cuts": layout.cut_lines(st.g) if st.g else [],
         "used_designs": len(set(st.assigned)), "no_back": uncovered, "stage": stage(plan["progress"]),
         "message": message, "error": error, "chip": chip, "version": st.token,
-        "flip_text": FLIP_TEXT[st.p.flip],
+        "flip_text": FLIP_TEXT[st.p.flip], "back_layouts": BACK_LAYOUTS, "reviewing": {r.d["id"] for r in st.reviews},
     }, status_code=status)
 
 
@@ -225,7 +246,7 @@ def cards_upload(request: Request, pid: int, files: list[UploadFile] = [], db: s
         return panel(request, db, plan, "Choose a file first.", True)
     if why := locked(plan):
         return panel(request, db, plan, why, True)
-    added, skipped = [], []
+    added, skipped, sheet_hints = [], [], []
     for f in files:
         try:
             with W.ENGINE:
@@ -242,9 +263,13 @@ def cards_upload(request: Request, pid: int, files: list[UploadFile] = [], db: s
                     continue
                 plans.add_design(db, pid, label, {**ref, "index": front}, {**ref, "index": back} if back is not None else None)
                 added.append(label + (" (front and back)" if back is not None else ""))
+                if (g := sheet_of(ref["path"], ref["sha"], front)) is not None:
+                    sheet_hints.append(f"{label} looks like {g.n} cards on one sheet")
         except PlanError as e:
             skipped.append(str(e))
     msg = (f"Added {', '.join(added)}." if added else "Nothing new added.") + (" Skipped: " + "; ".join(skipped) if skipped else "")
+    if sheet_hints:
+        msg += " " + "; ".join(sheet_hints) + ": check the split below."
     return panel(request, db, plans.get(db, pid), msg, error=bool(skipped) and not added)
 
 
@@ -371,6 +396,298 @@ def page_png(cache: dict, path: str, index: int, dpi: int, keep: int, max_px: in
             while len(cache) > keep:
                 del cache[next(iter(cache))]
         return cache[key]
+
+
+# ── pre-arranged sheets ───────────────────────────────────────────────────────
+# A page that already holds several cards (the user arranged them, with cut lines or gaps) would otherwise be shrunk
+# whole into every card slot. Such pages are spotted (sheets.detect) and shown for review; Split replaces the design
+# with one per distinct card, cut from a new PDF kept like any upload, so nothing else needs to know.
+BACK_LAYOUTS = {
+    "long": "Turned over left to right (the usual double-sided setting)",
+    "short": "Turned over top to bottom",
+    "same": "In the same places as the fronts",
+}
+
+
+def sheet_of(path: str, sha: str, index: int):
+    """The grid of cards on one page of a stored file, or None (remembered: the panel asks on every change)."""
+    key = (sha, index)
+    with W.ENGINE:
+        if key not in _sheets:
+            found = None
+            try:
+                doc = render.open_art(path)
+                try:
+                    if 0 <= index < doc.page_count:
+                        found = sheets.detect(doc[index])
+                finally:
+                    doc.close()
+            except Exception:      # an odd file must never break the panel: it just isn't offered for splitting
+                log.exception("sheet detection failed for %s page %s", Path(path).name, index)
+            _sheets[key] = found
+            while len(_sheets) > KEEP_SHEETS:
+                del _sheets[next(iter(_sheets))]
+        return _sheets[key]
+
+
+def back_sheet(d: dict, front_rect: pymupdf.Rect, doc_of) -> tuple[pymupdf.Document, int] | None:
+    """The design's own back as a sheet of backs: (document, page) when it's a page about as big as the front sheet.
+    A card-sized back is one back for every card instead (None here)."""
+    if not d.get("back_path"):
+        return None
+    doc = doc_of(d["back_path"])
+    i = d["back_index"] or 0
+    if not 0 <= i < doc.page_count or doc[i].rect.get_area() < 0.5 * front_rect.get_area():
+        return None
+    return doc, i
+
+
+def grid_from_form(page: pymupdf.Page, f: dict, detected):
+    """The grid the review form describes, or the detected one when the form still says exactly that (so its own
+    cut positions are kept, not evened out). Raises PlanError for a value that can't be."""
+    w, h = page.rect.width / core.MM, page.rect.height / core.MM
+    cols = layout.whole(f.get("cols"), "Cards across", 1, 20, 1)
+    rows = layout.whole(f.get("rows"), "Cards down", 1, 20, 1)
+    left = layout.number(f.get("left"), "Left edge", 0, w)
+    top = layout.number(f.get("top"), "Top edge", 0, h)
+    right = layout.number(f.get("right"), "Right edge", 0, w)
+    bottom = layout.number(f.get("bottom"), "Bottom edge", 0, h)
+    if right - left < 10 or bottom - top < 10:
+        raise PlanError("The right edge must be right of the left one, and the bottom below the top.")
+    if detected is not None and (cols, rows) == (detected.cols, detected.rows) and all(
+            abs(a - b) <= 0.15 for a, b in zip((left, top, right, bottom), detected.edges_mm())):
+        return detected
+    return sheets.manual_grid(page, cols, rows, left, top, right, bottom)
+
+
+def review_of(d: dict, form: dict | None) -> SimpleNamespace | None:
+    """What the split review shows for one design: its grid (detected, guessed or as typed), the form's values and
+    what splitting would make. None if its file can't be read."""
+    detected = sheet_of(d["front_path"], d["front_sha"], d["front_index"])
+    opened: dict[str, pymupdf.Document] = {}
+
+    def doc_of(path):
+        if path not in opened:
+            opened[path] = render.open_art(path)
+        return opened[path]
+
+    with W.ENGINE:
+        try:
+            page = doc_of(d["front_path"])[d["front_index"]]
+            problem = None
+            if form:
+                try:
+                    g = grid_from_form(page, form, detected)
+                except PlanError as e:
+                    g, problem = detected or sheets.guess(page), str(e)
+            else:
+                g = detected or sheets.guess(page)
+            backs = back_sheet(d, page.rect, doc_of) is not None
+            size = (page.rect.width / core.MM, page.rect.height / core.MM)
+        except (ValueError, RuntimeError, OSError, IndexError):
+            return None
+        finally:
+            for doc in opened.values():
+                doc.close()
+    lay = (form or {}).get("layout") if (form or {}).get("layout") in sheets.LAYOUTS else "long"
+    left, top, right, bottom = g.edges_mm()
+    w, h = g.cell_mm
+    q = f"cols={g.cols}&rows={g.rows}&left={left:.1f}&top={top:.1f}&right={right:.1f}&bottom={bottom:.1f}&layout={lay}"
+    return SimpleNamespace(d=d, g=g, auto=detected is not None and g is detected, found=detected is not None,
+                           cols=g.cols, rows=g.rows, left=round(left, 1), top=round(top, 1), right=round(right, 1),
+                           bottom=round(bottom, 1), layout=lay, backs=backs, n=g.n, card=(round(w, 1), round(h, 1)),
+                           page_mm=(round(size[0], 1), round(size[1], 1)), query=q, problem=problem)
+
+
+def reviews(plan: dict, designs: list[dict], override: dict) -> list[SimpleNamespace]:
+    """The designs to show a split review for: every one that looks like a sheet (unless the user said to keep it
+    whole), and the one they asked to split by hand."""
+    whole = set(plan["params"].get("whole") or [])
+    asked = plan["params"].get("review")
+    out = []
+    for d in designs:
+        if d["id"] != asked and (d["id"] in whole or sheet_of(d["front_path"], d["front_sha"], d["front_index"]) is None):
+            continue
+        r = review_of(d, override.get(d["id"]))
+        if r:
+            out.append(r)
+    return out
+
+
+def sheet_form(f) -> dict:
+    return {k: f.get(k) for k in ("cols", "rows", "left", "top", "right", "bottom", "layout")}
+
+
+def grid_fields(cols: str = Form(""), rows: str = Form(""), left: str = Form(""), top: str = Form(""),
+                right: str = Form(""), bottom: str = Form(""), layout: str = Form("")) -> dict:
+    """The split review's form, as a dependency."""
+    return {"cols": cols, "rows": rows, "left": left, "top": top, "right": right, "bottom": bottom, "layout": layout}
+
+
+@router.post("/cards/{pid}/designs/{did}/review", response_class=HTMLResponse)
+def design_review(request: Request, pid: int, did: int, form: dict = Depends(grid_fields),
+                  db: sqlite3.Connection = Depends(W.get_db)):
+    """Open the split review for a design (Split… on a design the detector passed over), or show it again with the
+    grid as just typed, to see the cuts move before splitting."""
+    plan = get_plan(db, pid, "cards")
+    get_design(db, pid, did)
+    set_extra(db, plan, "review", did)
+    return panel(request, db, plan, override={did: form} if any(form[k] for k in form if k != "layout") else None)
+
+
+@router.get("/cards/{pid}/designs/{did}/sheet.png")
+def design_sheet_png(request: Request, pid: int, did: int, side: str = "front", db: sqlite3.Connection = Depends(W.get_db)):
+    """A page of a design with the grid it would be split on drawn over it, each card numbered. On the back page the
+    numbers say which front each back belongs to."""
+    get_plan(db, pid, "cards")
+    d = get_design(db, pid, did)
+    side = sheet_for(side)
+    r = review_of(d, sheet_form(request.query_params))
+    if r is None:
+        raise HTTPError(404)
+    key = (d["front_sha"], d["front_index"], d["back_sha"], d["back_index"], r.g, r.layout, side)
+    with W.ENGINE:
+        if key not in _overlays:
+            front = render.open_art(d["front_path"])
+            try:
+                page = front[d["front_index"]]
+                if side == "front":
+                    png = sheets.overlay_png(page, r.g)
+                else:
+                    other = render.open_art(d["back_path"]) if d.get("back_path") else None
+                    try:
+                        if other is None or not r.backs:
+                            raise HTTPError(404)
+                        back = other[d["back_index"] or 0]
+                        bg = sheets.back_grid(r.g, back, r.layout)
+                        order = [sheets.pair_cell(r.g, j, r.layout) for j in range(r.g.cols * r.g.rows)]
+                        filled = tuple(sorted(sheets.pair_cell(r.g, i, r.layout) for i in (r.g.filled or range(r.g.cols * r.g.rows))))
+                        png = sheets.overlay_png(back, sheets.SheetGrid(bg.xs, bg.ys, bg.source, filled), order=order)
+                    finally:
+                        if other is not None:
+                            other.close()
+            finally:
+                front.close()
+            _overlays[key] = png
+            while len(_overlays) > KEEP:
+                del _overlays[next(iter(_overlays))]
+    return Response(_overlays[key], media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.post("/cards/{pid}/designs/{did}/whole", response_class=HTMLResponse)
+def design_whole(request: Request, pid: int, did: int, db: sqlite3.Connection = Depends(W.get_db)):
+    """Keep as one page: the design is what the user meant, however much it looks like a sheet."""
+    plan = get_plan(db, pid, "cards")
+    get_design(db, pid, did)
+    whole = sorted(set(plan["params"].get("whole") or []) | {did})
+    set_extra(db, plan, "whole", whole)
+    if plan["params"].get("review") == did:
+        set_extra(db, plan, "review", None)
+    return panel(request, db, plans.get(db, pid))
+
+
+@router.post("/cards/{pid}/designs/{did}/split", response_class=HTMLResponse)
+def design_split(request: Request, pid: int, did: int, form: dict = Depends(grid_fields),
+                 db: sqlite3.Connection = Depends(W.get_db)):
+    """Replace a design that is a whole sheet of cards with one design per distinct card on it (fronts cut on the
+    grid, backs paired and centred), and offer, or on a fresh plan use, the sheet's own card size and layout."""
+    plan = get_plan(db, pid, "cards")
+    d = get_design(db, pid, did)
+    if why := locked(plan):
+        return panel(request, db, plan, why, True)
+    lay = form.get("layout") if form.get("layout") in sheets.LAYOUTS else "long"
+    detected = sheet_of(d["front_path"], d["front_sha"], d["front_index"])
+    stem = Path(d["front_name"] or d["name"]).stem or "card"
+    opened: dict[str, pymupdf.Document] = {}
+
+    def doc_of(path):
+        if path not in opened:
+            opened[path] = render.open_art(path)
+        return opened[path]
+
+    try:
+        with W.ENGINE:
+            try:
+                src = doc_of(d["front_path"])
+                page = src[d["front_index"]]
+                g = grid_from_form(page, form, detected)
+                if g.n < 2:
+                    raise PlanError("That grid has fewer than two cards with artwork in them.")
+                backs = back_sheet(d, page.rect, doc_of)
+                data, cards = sheets.split(src, d["front_index"], g, backs[1] if backs else None, lay, stem,
+                                           back_src=backs[0] if backs else None)
+                suggestion, note = sheets.suggest_params(g, CardParams.from_dict(plan["params"]))
+            finally:
+                for doc in opened.values():
+                    doc.close()
+    except PlanError as e:
+        return panel(request, db, plan, f"Not split: {e}", True, override={did: form})
+    except (ValueError, RuntimeError, OSError, IndexError):
+        return panel(request, db, plan, "Not split: the artwork file couldn't be read.", True)
+
+    sha, path = store.save_file(f"{stem} cards.pdf", data)
+    ref = {"sha": sha, "path": str(path), "name": f"{stem} cards.pdf"}
+    common_back = None
+    if d.get("back_path") and not backs:   # one card-sized back for the whole sheet: every card gets it
+        common_back = {"sha": d["back_sha"], "path": d["back_path"], "index": d["back_index"] or 0, "name": d["back_name"]}
+    others = [x for x in plans.designs(db, pid) if x["id"] != did]
+    have = {(x["front_sha"], x["front_index"]) for x in others}
+    room = MAX_DESIGNS - len(others)
+    fresh = [c for c in cards if (sha, c.front) not in have]
+    if not fresh:
+        plans.remove_design(db, did)
+        return panel(request, db, plans.get(db, pid), "Those cards are already in the plan, so the sheet was taken out.")
+    left_out = max(0, len(fresh) - room)
+    one = len(cards) == 1
+    for c in fresh[:room]:
+        back = {**ref, "index": c.back} if c.back is not None else common_back
+        plans.add_design(db, pid, c.label, {**ref, "index": c.front}, back, copies=0 if one else c.count)
+    plans.remove_design(db, did)
+    plan = plans.get(db, pid)
+    for k in ("review",):
+        if plan["params"].get(k) == did:
+            set_extra(db, plan, k, None)
+    if did in (plan["params"].get("whole") or []):
+        set_extra(db, plan, "whole", [x for x in plan["params"]["whole"] if x != did])
+
+    total = sum(c.count for c in cards)
+    what = (f"{total} identical cards, so one design" if one else
+            f"{total} cards, {len(cards)} different designs" + (f" ({total - len(cards)} repeats merged)" if total > len(cards) else ""))
+    msg = f"Split {d['name']} into {what}." + (" Backs paired and centred on their cards." if backs else "")
+    if left_out:
+        msg += f" {left_out} left out: a plan holds at most {MAX_DESIGNS} designs."
+    current = CardParams.from_dict(plan["params"])
+    if suggestion == current:
+        return panel(request, db, plan, msg)
+    if not others and not plan["progress"].get("front"):
+        try:
+            layout.grid(suggestion)
+            save_params(db, plan, suggestion, drop=("sheet_suggest",))
+            return go(request, f"/cards/{pid}?info={quote(msg + ' Card settings now match the sheet: ' + note + '.')}")
+        except PlanError:
+            pass
+    set_extra(db, plan, "sheet_suggest", {"params": suggestion.to_dict(), "note": note})
+    return panel(request, db, plan, msg)
+
+
+@router.post("/cards/{pid}/params/from-sheet")
+def cards_from_sheet(request: Request, pid: int, apply: str = Form("1"), db: sqlite3.Connection = Depends(W.get_db)):
+    """Use (or decline) the card size and layout of the last sheet that was split."""
+    plan = get_plan(db, pid, "cards")
+    offer = plan["params"].get("sheet_suggest")
+    if apply != "1" or not isinstance(offer, dict):
+        set_extra(db, plan, "sheet_suggest", None)
+        return panel(request, db, plan)
+    if why := locked(plan):
+        return panel(request, db, plan, f"Not changed: {why}", True)
+    p = CardParams.from_dict(offer.get("params"))
+    try:
+        layout.grid(p)
+    except PlanError as e:
+        set_extra(db, plan, "sheet_suggest", None)
+        return panel(request, db, plan, f"Not changed: {e}", True)
+    save_params(db, plan, p, drop=("sheet_suggest",))
+    return go(request, f"/cards/{pid}?info={quote('Card settings now match the sheet: ' + str(offer.get('note') or '') + '.')}")
 
 
 # ── settings ──────────────────────────────────────────────────────────────────

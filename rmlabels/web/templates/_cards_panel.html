@@ -30,6 +30,49 @@
 </div>
 {% endif %}
 
+{% for r in st.reviews %}
+<form class="card sheet-review" hx-post="/cards/{{ plan.id }}/designs/{{ r.d.id }}/review" hx-trigger="change" hx-target="#cards-panel" hx-sync="this:replace">
+  <div class="row head"><b class="grow">{% if r.found %}{{ r.d.name }} looks like a sheet of cards{% else %}Split {{ r.d.name }} into cards{% endif %}</b>
+    <span class="muted">{{ r.n }} card{{ 's' if r.n != 1 }} · {{ '%g' % r.card[0] }} × {{ '%g' % r.card[1] }} mm</span></div>
+  <p class="muted">{% if r.found and r.auto %}The red lines are where it would be cut. Check they sit on your cut lines; if not, change the numbers below.{% elif r.found %}Cut where you set below.{% else %}No cut lines or gaps were found, so this is a guess: set how many cards across and down, and where the block of cards starts and ends.{% endif %}
+    Identical cards become one design{% if r.backs %}, and each back is paired with its front and centred on it{% endif %}.</p>
+  {% if r.problem %}<p class="problem">{{ r.problem }}</p>{% endif %}
+  <div class="side-previews">
+    <figure><figcaption>Front</figcaption>
+      <img src="/cards/{{ plan.id }}/designs/{{ r.d.id }}/sheet.png?side=front&amp;{{ r.query }}" alt="{{ r.d.name }} with the cuts drawn on"></figure>
+    {% if r.backs %}<figure><figcaption>Back <span class="muted">numbered by the front each belongs to</span></figcaption>
+      <img src="/cards/{{ plan.id }}/designs/{{ r.d.id }}/sheet.png?side=back&amp;{{ r.query }}" alt="Back of {{ r.d.name }} with the cuts drawn on"></figure>{% endif %}
+  </div>
+  <div class="row tools sheet-grid">
+    <label class="field inline">Across <input type="number" name="cols" min="1" max="20" value="{{ r.cols }}"></label>
+    <label class="field inline">Down <input type="number" name="rows" min="1" max="20" value="{{ r.rows }}"></label>
+    <label class="field inline">Left <input type="number" name="left" min="0" max="{{ r.page_mm[0] }}" step="0.1" value="{{ r.left }}"></label>
+    <label class="field inline">Top <input type="number" name="top" min="0" max="{{ r.page_mm[1] }}" step="0.1" value="{{ r.top }}"></label>
+    <label class="field inline">Right <input type="number" name="right" min="0" max="{{ r.page_mm[0] }}" step="0.1" value="{{ r.right }}"></label>
+    <label class="field inline">Bottom <input type="number" name="bottom" min="0" max="{{ r.page_mm[1] }}" step="0.1" value="{{ r.bottom }}"></label>
+  </div>
+  <small class="muted">Edges are in mm from the page's top-left corner; the cards are spaced evenly between them.</small>
+  {% if r.backs %}
+  <label class="field">The backs on page 2 were laid out to be
+    <select name="layout">{% for k, text in back_layouts.items() %}<option value="{{ k }}"{{ ' selected' if r.layout == k }}>{{ text }}</option>{% endfor %}</select></label>
+  {% endif %}
+  <div class="row">
+    <button type="button" class="primary grow" hx-post="/cards/{{ plan.id }}/designs/{{ r.d.id }}/split" hx-include="closest form" hx-target="#cards-panel" hx-disabled-elt="this">Split into {{ r.n }} card{{ 's' if r.n != 1 }}</button>
+    <button type="button" class="ghost" hx-post="/cards/{{ plan.id }}/designs/{{ r.d.id }}/whole" hx-target="#cards-panel">Keep as one page</button>
+  </div>
+</form>
+{% endfor %}
+
+{% if plan.params.get('sheet_suggest') %}
+<div class="card banner" role="status">
+  <b>Print these cards the way the sheet had them?</b> {{ plan.params.sheet_suggest.note }}.
+  <div class="row tools">
+    <button type="button" class="primary small" hx-post="/cards/{{ plan.id }}/params/from-sheet" hx-vals='{"apply": "1"}' hx-target="#cards-panel">Use this sheet's layout</button>
+    <button type="button" class="ghost small" hx-post="/cards/{{ plan.id }}/params/from-sheet" hx-vals='{"apply": "0"}' hx-target="#cards-panel">No thanks</button>
+  </div>
+</div>
+{% endif %}
+
 <div class="card">
   <div class="row head">
     <b class="grow">Artwork</b>
@@ -55,6 +98,9 @@
           <label class="button ghost small filebtn">{{ 'Replace back' if d.back_path else 'Add back' }}
             <input type="file" name="file" accept="image/*,application/pdf" hx-post="/cards/{{ plan.id }}/designs/{{ d.id }}/back" hx-trigger="change"
                    hx-encoding="multipart/form-data" hx-target="#cards-panel"></label>
+          {% if d.id not in reviewing %}
+          <button type="button" class="ghost small" hx-post="/cards/{{ plan.id }}/designs/{{ d.id }}/review" hx-target="#cards-panel" title="This file is a whole sheet of cards: cut it into single cards">Split…</button>
+          {% endif %}
           {% if d.back_path %}
           <button type="button" class="ghost small" hx-post="/cards/{{ plan.id }}/designs/{{ d.id }}/swap" hx-target="#cards-panel" title="Front and back are the wrong way round">Swap sides</button>
           <button type="button" class="ghost small" hx-post="/cards/{{ plan.id }}/designs/{{ d.id }}/back/remove" hx-target="#cards-panel">Remove back</button>

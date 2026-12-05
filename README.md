@@ -114,6 +114,17 @@ has its own artwork and never touches the sheet position the Labels tab tracks.
 1. **Add artwork.** Drop PDFs or pictures. A 2-page PDF is one card (page 1 front, page 2 back); separate
    files work too: add the front, then "Add back" on it, or set one shared back (a logo) for every card.
    Several designs can share a sheet ("Cards" per design, 0 = share what's left).
+
+   **Already arranged a sheet yourself?** A page that holds several cards (your own cut lines, crop ticks, white
+   gaps between cards, or the same picture placed again and again, including a scan or photo of a printed sheet)
+   is spotted and shown with the cuts drawn on it in red. Check them, fix *Across*, *Down* or the block's edges
+   (mm from the page's top-left) if needed, then **Split**: each card becomes its own design, identical cards
+   become one design, and with a 2-page file each back is paired with the card in front of it and **centred on
+   it**, so backs you placed a little off come out straight. Say how page 2 was laid out (turned over left to
+   right, the usual setting; top to bottom; or the same places as the fronts). On an empty plan the card size
+   and layout are then set to match the sheet (shrunk by up to 3% if it wouldn't fit inside the printer's
+   margins); otherwise you're offered *Use this sheet's layout*. *Keep as one page* leaves it as it is, and
+   *Split…* on any design splits one that wasn't spotted.
 2. **Layout.** Cards are never turned; as many as fit go on (UK 85 × 55 mm gives 2 × 5). Preset sizes, custom
    size, a gap between cards (default 2 mm: the cut goes down its middle and the artwork runs 1 mm past each
    edge so no white shows), margin, and optional cards across / down / per sheet. The preview shows the cuts in
